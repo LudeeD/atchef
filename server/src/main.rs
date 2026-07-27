@@ -12,6 +12,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod blob_cache;
 mod db;
+mod gemini;
 mod handlers;
 #[allow(dead_code)]
 mod lexicons;
@@ -28,6 +29,8 @@ pub struct AppState {
     pub sqlite_pool: SqlitePool,
     pub blob_cache: Arc<blob_cache::BlobCacheService>,
     pub admin_token: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub gemini_model: String,
 }
 
 #[tokio::main]
@@ -67,7 +70,7 @@ async fn main() {
     let is_loopback = base_url.starts_with("http://localhost") || base_url.starts_with("http://127.0.0.1");
     let client_id = if is_loopback {
         format!(
-            "http://localhost?redirect_uri={}&scope=atproto%20transition%3Ageneric",
+            "http://localhost?redirect_uri={}&scope=atproto%20repo%3Aeu.atchef.recipe%20blob%3Faccept%3Dimage%2F*",
             urlencoding::encode(&format!("{}/oauth/callback", base_url)),
         )
     } else {
@@ -101,6 +104,9 @@ async fn main() {
         sqlite_pool,
         blob_cache,
         admin_token,
+        gemini_api_key: std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.is_empty()),
+        gemini_model: std::env::var("GEMINI_MODEL")
+            .unwrap_or_else(|_| "gemini-2.5-flash-lite".to_string()),
     };
 
     tokio::spawn(sync::run(state.http_client.clone(), state.sqlite_pool.clone(), state.blob_cache.clone()));
@@ -119,6 +125,7 @@ async fn main() {
             "/recipe/new",
             get(handlers::new_recipe_form).post(handlers::create_recipe),
         )
+        .route("/recipe/parse-image", post(handlers::parse_recipe_image))
         .route(
             "/login",
             get(handlers::login_page_handler).post(handlers::login_start),

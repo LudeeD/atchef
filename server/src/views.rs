@@ -354,6 +354,37 @@ dd {
   color: var(--color-text-meta);
 }
 
+.parse-box {
+  margin-bottom: 24px;
+  padding: 16px;
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg-subtle, rgba(0,0,0,0.02));
+}
+
+.parse-box > label {
+  display: block;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+
+.parse-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.parse-status {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.parse-status.loading { color: var(--color-text-meta); }
+.parse-status.success { color: var(--color-success, #2e7d32); }
+.parse-status.error { color: var(--color-error, #c62828); }
+
 .image-preview {
   margin-top: 10px;
   position: relative;
@@ -1107,6 +1138,15 @@ pub fn recipe_form_page(error: Option<&str>) -> Markup {
         }
 
         form method="post" action="/recipe/new" class="recipe-form" enctype="multipart/form-data" {
+            div class="parse-box" {
+                label for="parse-image" { "✨ Autofill from a photo " span class="form-note" { "(optional — upload a photo of a recipe and we'll fill in the form)" } }
+                div class="parse-controls" {
+                    input type="file" id="parse-image" accept="image/png,image/jpeg,image/webp";
+                    button type="button" id="parse-btn" class="btn-secondary" { "Parse photo" }
+                }
+                span id="parse-status" class="parse-status" {}
+            }
+
             div class="form-group" {
                 label for="name" { "Recipe Name" }
                 input type="text" id="name" name="name" placeholder="e.g., Perfect Sourdough Bread" required;
@@ -1169,11 +1209,6 @@ pub fn recipe_form_page(error: Option<&str>) -> Markup {
                     code { "~{time}" }
                     " for timers."
                 }
-            }
-
-            div class="form-group" style="display:flex;align-items:center;gap:8px;" {
-                input type="checkbox" id="post_to_bluesky" name="post_to_bluesky" value="1" checked;
-                label for="post_to_bluesky" style="margin:0;font-weight:normal;" { "Also post to Bluesky" }
             }
 
             div class="form-actions" {
@@ -1496,6 +1531,55 @@ document.addEventListener('DOMContentLoaded', function() {
             imageInput.value = '';
             imagePreview.style.display = 'none';
             previewImg.src = '';
+        });
+    }
+
+    // Autofill from a photo via the LLM parser
+    const parseInput = document.getElementById('parse-image');
+    const parseBtn = document.getElementById('parse-btn');
+    const parseStatus = document.getElementById('parse-status');
+
+    if (parseInput && parseBtn && parseStatus) {
+        parseBtn.addEventListener('click', async function() {
+            const file = parseInput.files[0];
+            if (!file) {
+                parseStatus.textContent = 'Choose a photo first.';
+                parseStatus.className = 'parse-status error';
+                return;
+            }
+
+            parseBtn.disabled = true;
+            parseStatus.textContent = 'Reading photo…';
+            parseStatus.className = 'parse-status loading';
+
+            try {
+                const formData = new FormData();
+                formData.append('image', file);
+                const resp = await fetch('/recipe/parse-image', { method: 'POST', body: formData });
+                if (!resp.ok) {
+                    const msg = await resp.text();
+                    throw new Error(msg || ('Request failed (' + resp.status + ')'));
+                }
+                const data = await resp.json();
+
+                if (data.name) document.getElementById('name').value = data.name;
+                if (data.description) document.getElementById('description').value = data.description;
+                if (data.portions) document.getElementById('portions').value = data.portions;
+                if (typeof data.prep_time === 'number') document.getElementById('prep_time').value = data.prep_time;
+                if (typeof data.cook_time === 'number') document.getElementById('cook_time').value = data.cook_time;
+                if (data.content) {
+                    contentTextarea.value = data.content;
+                    updatePreview();
+                }
+
+                parseStatus.textContent = 'Filled in from photo — review and edit before saving.';
+                parseStatus.className = 'parse-status success';
+            } catch (err) {
+                parseStatus.textContent = err.message || 'Could not parse that photo.';
+                parseStatus.className = 'parse-status error';
+            } finally {
+                parseBtn.disabled = false;
+            }
         });
     }
 });

@@ -575,7 +575,7 @@ pub async fn login_start(
                 ("state", oauth_state.as_str()),
                 ("code_challenge", pkce.challenge.as_str()),
                 ("code_challenge_method", "S256"),
-                ("scope", "atproto transition:generic"),
+                ("scope", "atproto repo:eu.atchef.recipe blob?accept=image/*"),
                 ("login_hint", handle.as_str()),
             ])
             .send()
@@ -753,7 +753,7 @@ pub async fn client_metadata(State(state): State<AppState>) -> Json<ClientMetada
         redirect_uris: vec![format!("{}/oauth/callback", state.base_url)],
         grant_types: vec!["authorization_code".to_string(), "refresh_token".to_string()],
         response_types: vec!["code".to_string()],
-        scope: "atproto transition:generic".to_string(),
+        scope: "atproto repo:eu.atchef.recipe blob?accept=image/*".to_string(),
         token_endpoint_auth_method: "none".to_string(),
         application_type: "web".to_string(),
         dpop_bound_access_tokens: true,
@@ -771,7 +771,86 @@ pub struct RecipeFormData {
     cook_time: u64,
     content: String,
     image: Option<(Vec<u8>, String)>, // (data, mime_type)
-    post_to_bluesky: bool,
+}
+
+// Photos to parse aren't stored, so we allow a larger size than uploaded images.
+const MAX_PARSE_IMAGE_SIZE_BYTES: usize = 8 * 1024 * 1024; // 8MB
+
+/// Parse a recipe photo into form fields via Gemini. Returns JSON for the
+/// new-recipe form to prefill. Does not store the image.
+pub async fn parse_recipe_image(
+    State(state): State<AppState>,
+    session: Session,
+    mut multipart: Multipart,
+) -> Result<Json<crate::gemini::ParsedRecipe>, (StatusCode, String)> {
+    // Require an authenticated user.
+    match session.get::<AuthenticatedUser>(USER_KEY).await {
+        Ok(Some(_)) => {}
+        _ => return Err((StatusCode::UNAUTHORIZED, "Not signed in".to_string())),
+    }
+
+    let api_key = state.gemini_api_key.as_deref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Photo parsing is not configured on this server".to_string(),
+        )
+    })?;
+
+    // Read the image field.
+    let mut image: Option<(Vec<u8>, String)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid upload: {}", e)))?
+    {
+        if field.name() == Some("image") {
+            let content_type = field
+                .content_type()
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            if !ALLOWED_IMAGE_TYPES.contains(&content_type.as_str()) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Only PNG, JPEG, and WebP images are allowed".to_string(),
+                ));
+            }
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid upload: {}", e)))?;
+            if data.len() > MAX_PARSE_IMAGE_SIZE_BYTES {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Image too large. Maximum size is {}MB",
+                        MAX_PARSE_IMAGE_SIZE_BYTES / 1024 / 1024
+                    ),
+                ));
+            }
+            image = Some((data.to_vec(), content_type));
+        } else {
+            let _ = field.bytes().await;
+        }
+    }
+
+    let (data, mime_type) = image.ok_or_else(|| {
+        (StatusCode::BAD_REQUEST, "No image was uploaded".to_string())
+    })?;
+
+    let recipe = crate::gemini::parse_recipe_image(
+        &state.http_client,
+        api_key,
+        &state.gemini_model,
+        &data,
+        &mime_type,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("Recipe image parsing failed: {}", e);
+        (StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
+    })?;
+
+    Ok(Json(recipe))
 }
 
 pub async fn new_recipe_form(session: Session) -> Response {
@@ -792,7 +871,6 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
     let mut cook_time: u64 = 30;
     let mut content = String::new();
     let mut image: Option<(Vec<u8>, String)> = None;
-    let mut post_to_bluesky = false;
 
     while let Some(field) = multipart.next_field().await? {
         let field_name = field.name().unwrap_or("").to_string();
@@ -843,9 +921,6 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
                     }
                 }
             }
-            "post_to_bluesky" => {
-                post_to_bluesky = field.text().await.map(|v| v == "1").unwrap_or(false);
-            }
             _ => {
                 let _ = field.bytes().await;
             }
@@ -867,7 +942,6 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
         cook_time,
         content: content.trim().to_string(),
         image,
-        post_to_bluesky,
     })
 }
 
@@ -890,8 +964,6 @@ pub async fn create_recipe(
             return base_layout_with_user("New Recipe | AtChef", content, Some(&user.handle)).into_response();
         }
     };
-
-    let post_to_bluesky = form.post_to_bluesky;
 
     let result = async {
         // Check if token is expired and refresh if needed
@@ -1017,13 +1089,6 @@ pub async fn create_recipe(
                 // and will be cached when accessed through the recipe view
             }
 
-            if post_to_bluesky {
-                let recipe_url = format!("{}/profile/{}/recipe/{}", state.base_url, user.handle, rkey);
-                if let Err(e) = post_recipe_to_bluesky(&user, &state, &recipe_name, &recipe_url).await {
-                    tracing::error!("Failed to post to Bluesky: {}", e);
-                }
-            }
-
             Redirect::to(&format!("/profile/{}/recipe/{}", user.handle, rkey)).into_response()
         }
         Err(e) => {
@@ -1032,53 +1097,6 @@ pub async fn create_recipe(
             base_layout_with_user("New Recipe | AtChef", content, Some(&user.handle)).into_response()
         }
     }
-}
-
-async fn post_recipe_to_bluesky(
-    user: &AuthenticatedUser,
-    state: &AppState,
-    recipe_name: &str,
-    recipe_url: &str,
-) -> anyhow::Result<()> {
-    let dpop_session = DpopSession::new(
-        &user.did,
-        &user.pds_url,
-        &user.access_token,
-        &user.dpop_private_key_pem,
-        user.dpop_public_jwk.clone(),
-    );
-    let agent = Agent::with_http_client(dpop_session, state.http_client.clone());
-
-    let text = format!("New recipe: {}\n\n{}", recipe_name, recipe_url);
-    let url_start = text.len() - recipe_url.len();
-    let url_end = text.len();
-
-    #[derive(Serialize)]
-    struct ByteSlice { #[serde(rename = "byteStart")] byte_start: usize, #[serde(rename = "byteEnd")] byte_end: usize }
-    #[derive(Serialize)]
-    struct LinkFeature { #[serde(rename = "$type")] t: &'static str, uri: String }
-    #[derive(Serialize)]
-    struct Facet { index: ByteSlice, features: Vec<LinkFeature> }
-    #[derive(Serialize)]
-    struct BskyPost {
-        #[serde(rename = "$type")] t: &'static str,
-        text: String,
-        facets: Vec<Facet>,
-        #[serde(rename = "createdAt")] created_at: String,
-    }
-
-    let post = BskyPost {
-        t: "app.bsky.feed.post",
-        text,
-        facets: vec![Facet {
-            index: ByteSlice { byte_start: url_start, byte_end: url_end },
-            features: vec![LinkFeature { t: "app.bsky.richtext.facet#link", uri: recipe_url.to_string() }],
-        }],
-        created_at: chrono::Utc::now().to_rfc3339(),
-    };
-
-    agent.repo().create_record(&user.did, "app.bsky.feed.post", &post).await?;
-    Ok(())
 }
 
 async fn refresh_and_build_agent(
