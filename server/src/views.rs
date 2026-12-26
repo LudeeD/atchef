@@ -1,5 +1,5 @@
 use crate::db::{RecipeRow, UserRow};
-use crate::models::{AuthorInfo, Comment, Recipe, RecipeDetail};
+use crate::models::{AuthorInfo, Comment, RecipeDetail};
 use maud::{html, Markup, PreEscaped};
 
 const CSS: &str = r#"
@@ -185,32 +185,70 @@ header {
   color: inherit;
 }
 
-.recipe-item { 
-  margin-bottom: 20px; 
+/* Profile */
+.profile-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
 }
-.recipe-title { 
-  font-size: 17px; 
+.profile-header img {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
 }
-.recipe-meta {
-  font-size: 14px;
-  color: var(--color-text-secondary);
-  margin-top: 2px;
+.profile-header h1, .profile-header .meta {
+  margin: 0;
 }
-.recipe-action {
-  color: var(--color-text-secondary);
-  text-decoration: none;
-  font-size: 13px;
+.profile-bio {
+  white-space: pre-line;
 }
-.recipe-action:hover { text-decoration: underline; }
-.recipe-action-delete {
+.profile-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.profile-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.profile-list li > a {
+  color: var(--color-text-primary);
+}
+.profile-list-meta {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  font-size: 15px;
+  color: var(--color-text-meta);
+}
+.profile-list-meta a {
+  color: inherit;
+}
+
+.link-button {
   background: none;
   border: none;
   padding: 0;
+  font-size: inherit;
+  color: inherit;
   cursor: pointer;
-  font-size: 13px;
-  color: var(--color-text-secondary);
 }
-.recipe-action-delete:hover { color: #c0392b; text-decoration: underline; }
+.link-button:hover {
+  color: var(--color-error);
+  text-decoration: underline;
+}
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
 
 h1 {
   font-family: var(--font-title);
@@ -732,35 +770,6 @@ dd {
   opacity: 1;
 }
 
-/* Theme selector styles */
-.theme-selector {
-  margin-top: 20px;
-}
-.theme-selector h2 {
-  font-size: 16px;
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-.theme-options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.theme-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-}
-.theme-option input[type="radio"] {
-  margin: 0;
-  width: auto;
-}
-.theme-option label {
-  margin: 0;
-  cursor: pointer;
-}
-
 /* Welcome card styles */
 .welcome-card {
   background: var(--color-surface);
@@ -852,7 +861,9 @@ pub fn base_layout_with_user_and_class(
     const btn = document.getElementById('theme-toggle');
     if (btn) {
       btn.addEventListener('click', function() {
-        setTheme(getCurrentTheme() === 'dark' ? 'light' : 'dark');
+        const next = getCurrentTheme() === 'dark' ? 'light' : 'dark';
+        // Back to the system's own theme? Then follow the system again
+        setTheme(next === getSystemTheme() ? 'auto' : next);
       });
     }
   });
@@ -867,8 +878,6 @@ pub fn base_layout_with_user_and_class(
     });
   }
 
-  // Expose for profile page
-  window.AtChefTheme = { setTheme, getCurrentTheme, getStoredTheme, updateToggle };
 })();
                     "#))
                 }
@@ -1228,99 +1237,70 @@ fn render_comments(comments: &[Comment]) -> Markup {
 
 pub fn public_profile_page(
     handle: &str,
-    recipes: &[Recipe],
+    recipes: &[RecipeRow],
     is_owner: bool,
     display_name: Option<&str>,
     description: Option<&str>,
     avatar_url: Option<&str>,
     is_atchef_member: bool,
+    on_bluesky: bool,
 ) -> Markup {
     html! {
-        div style="display: flex; align-items: center; gap: 16px; margin-bottom: 8px;" {
+        div class="profile-header" {
             @if let Some(url) = avatar_url {
-                img src=(url) alt="Avatar" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover;";
+                img src=(url) alt="";
             }
             div {
-                h1 style="margin: 0;" { (display_name.unwrap_or(handle)) }
-                @if display_name.is_some() {
-                    p class="meta" style="margin: 0;" { "@" (handle) }
+                h1 { (display_name.unwrap_or(handle)) }
+                p class="meta" {
+                    @if display_name.is_some() { "@" (handle) }
+                    @if display_name.is_some() && is_atchef_member { " · " }
+                    @if is_atchef_member { "👨‍🍳 Certified Chef" }
                 }
-                @if is_atchef_member {
-                    div style="margin-top: 8px;" {
-                        span style="font-size: 14px; color: var(--color-text-secondary);" {
-                            "👨‍🍳 Certified Chef"
-                        }
+            }
+        }
+        @if on_bluesky || is_owner {
+            div class="profile-actions" {
+                @if on_bluesky {
+                    a href=(format!("https://bsky.app/profile/{}", handle)) class="home-btn secondary" target="_blank" rel="noopener" { "🦋 Bluesky profile" }
+                }
+                @if is_owner {
+                    form method="post" action="/logout" {
+                        button type="submit" class="home-btn secondary" { "Sign out" }
                     }
                 }
             }
         }
         @if let Some(bio) = description {
-            p { (bio) }
+            p class="profile-bio" { (bio) }
         }
-        @if is_owner {
-            div class="theme-selector" {
-                h2 { "Theme" }
-                div class="theme-options" {
-                    div class="theme-option" {
-                        input type="radio" name="theme" value="auto" id="theme-auto" checked;
-                        label for="theme-auto" { "Auto (system preference)" }
-                    }
-                    div class="theme-option" {
-                        input type="radio" name="theme" value="light" id="theme-light";
-                        label for="theme-light" { "Light" }
-                    }
-                    div class="theme-option" {
-                        input type="radio" name="theme" value="dark" id="theme-dark";
-                        label for="theme-dark" { "Dark" }
-                    }
-                }
-            }
-            script {
-                (PreEscaped(r#"
-document.addEventListener('DOMContentLoaded', function() {
-  if (window.AtChefTheme) {
-    // Set initial radio button state
-    const stored = window.AtChefTheme.getStoredTheme();
-    const selectedValue = stored || 'auto';
-    document.querySelector(`input[value="${selectedValue}"]`).checked = true;
-    
-    // Handle theme changes
-    document.querySelectorAll('input[name="theme"]').forEach(input => {
-      input.addEventListener('change', function() {
-        window.AtChefTheme.setTheme(this.value);
-      });
-    });
-  }
-});
-                "#))
-            }
-            form method="post" action="/logout" style="margin-bottom: 20px;" {
-                button type="submit" { "Sign out" }
+
+        div class="section-header" {
+            h2 { "Recipes " span class="count" { (recipes.len()) } }
+            @if is_owner {
+                a href="/recipe/new" class="home-btn" { "+ New Recipe" }
             }
         }
         @if recipes.is_empty() {
             p class="meta" { "No recipes yet." }
-        } @else {
-            p class="meta" { (recipes.len()) " recipes" }
+        }
+        ul class="profile-list" {
             @for recipe in recipes {
-                div class="recipe-item" {
-                    div class="recipe-title" {
-                        a href=(format!("/profile/{}/recipe/{}", handle, recipe.id)) { (&recipe.name) }
-                    }
-                    div class="recipe-meta" {
-                        (&recipe.time_ago)
+                li {
+                    a href=(format!("/profile/{}/recipe/{}", handle, recipe.rkey)) { (&recipe.name) }
+                    div class="profile-list-meta" {
+                        @if recipe.time > 0 { span { (format_minutes(recipe.time)) } }
                         @if is_owner {
-                            " · "
-                            a href=(format!("/profile/{}/recipe/{}/edit", handle, recipe.id)) class="recipe-action" { "edit" }
-                            " · "
-                            form method="post" action=(format!("/profile/{}/recipe/{}/delete", handle, recipe.id)) style="display:inline;" {
-                                button type="submit" class="recipe-action recipe-action-delete" onclick="return confirm('Delete this recipe?')" { "delete" }
+                            a href=(format!("/profile/{}/recipe/{}/edit", handle, recipe.rkey)) { "Edit" }
+                            form method="post" action=(format!("/profile/{}/recipe/{}/delete", handle, recipe.rkey)) {
+                                button type="submit" class="link-button" onclick="return confirm('Delete this recipe?')" { "Delete" }
                             }
                         }
                     }
                 }
             }
         }
+
     }
 }
 
@@ -1955,7 +1935,7 @@ pub fn admin_login_page(error: Option<&str>) -> Markup {
 pub fn admin_dashboard_page(recipe_count: i64, blob_count: i64) -> Markup {
     html! {
         h1 { "Admin" }
-        div class="recipe-meta" style="margin-bottom:24px;" {
+        div class="meta" style="margin-bottom:24px;" {
             (recipe_count) " cached recipes · " (blob_count) " cached blobs"
         }
         div style="display:flex;flex-direction:column;gap:16px;" {

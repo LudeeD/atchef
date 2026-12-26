@@ -1,11 +1,5 @@
 use crate::models::AuthorInfo;
 
-pub struct Recipe {
-    pub id: String,
-    pub name: String,
-    pub time_ago: String,
-}
-
 #[allow(dead_code)]
 pub struct RecipeDetail {
     pub id: String,

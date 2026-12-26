@@ -64,8 +64,8 @@ pub async fn profile(session: Session) -> Response {
 #[derive(Deserialize)]
 struct ListRecordsValue {
     name: String,
-    #[serde(rename = "createdAt")]
-    created_at: String,
+    #[serde(default)]
+    time: i64,
 }
 
 #[derive(Deserialize)]
@@ -271,11 +271,13 @@ pub async fn public_profile(
                 )
             })
         });
-        let display_name = profile.as_ref().and_then(|p| p.display_name.clone());
+        // Bluesky creates this record, so without it there's no Bluesky profile to link to
+        let on_bluesky = profile.is_some();
+        let display_name = profile.as_ref().and_then(|p| p.display_name.clone()).filter(|name| !name.trim().is_empty());
         let description = profile.as_ref().and_then(|p| p.description.clone());
 
         let url = format!(
-            "{}/xrpc/com.atproto.repo.listRecords?repo={}&collection=eu.atchef.recipe",
+            "{}/xrpc/com.atproto.repo.listRecords?repo={}&collection=eu.atchef.recipe&limit=100",
             pds_url.trim_end_matches('/'),
             urlencoding::encode(&did),
         );
@@ -284,21 +286,20 @@ pub async fn public_profile(
             return Err(anyhow::anyhow!("failed to list records: {}", response.status()));
         }
         let list: ListRecordsResponse = response.json().await?;
-        let recipes = list.records.into_iter().map(|r| {
-            let rkey = r.uri.split('/').last().unwrap_or("").to_string();
-            crate::models::Recipe {
-                id: rkey,
-                name: r.value.name,
-                time_ago: time_ago(&r.value.created_at),
-            }
+        let recipes = list.records.into_iter().map(|r| db::RecipeRow {
+            rkey: r.uri.split('/').last().unwrap_or("").to_string(),
+            author_handle: handle.clone(),
+            name: r.value.name,
+            time: r.value.time,
+            content: String::new(), // the profile only lists names
         }).collect::<Vec<_>>();
         let is_member = db::is_atchef_member(&state.sqlite_pool, &did).await.unwrap_or(false);
-        Ok((recipes, display_name, description, avatar_url, is_member))
+        Ok((recipes, display_name, description, avatar_url, is_member, on_bluesky))
     }
     .await;
 
     match result {
-        Ok((recipes, display_name, description, avatar_url, is_member)) => {
+        Ok((recipes, display_name, description, avatar_url, is_member, on_bluesky)) => {
             let content = crate::views::public_profile_page(
                 &handle,
                 &recipes,
@@ -307,6 +308,7 @@ pub async fn public_profile(
                 description.as_deref(),
                 avatar_url.as_deref(),
                 is_member,
+                on_bluesky,
             );
             base_layout_with_user(
                 &format!("{} | AtChef", handle),
