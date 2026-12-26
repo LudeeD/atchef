@@ -75,8 +75,8 @@ Description paragraph
 
 Prep: X · Cook: Y · Serves: Z
 
-Ingredients (h2)
-• bullet list
+What you need (h2)
+green ingredient tags with amounts, then purple equipment tags
 
 Steps (h2)
 1. numbered list

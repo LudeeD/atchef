@@ -341,6 +341,10 @@ li {
   padding: 3px 9px;
   border-radius: 4px;
 }
+.ingredient-tags .equipment {
+  color: var(--color-equipment);
+  background: var(--color-equipment-bg);
+}
 .ingredient-tags .amount {
   color: var(--color-text-secondary);
   font-weight: normal;
@@ -1166,9 +1170,9 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool) -> Markup {
             span class="recipe-info-item" { "Serves " strong { (recipe.portions) } }
         }
 
-        @if !ingredients.is_empty() {
+        @if !ingredients.is_empty() || !equipment.is_empty() {
             div class="section-header" {
-                h2 { "Ingredients " span class="count" { (ingredients.len()) } }
+                h2 { "What you need" }
             }
             ul class="ingredient-tags" {
                 @for (name, qty) in &ingredients {
@@ -1179,12 +1183,10 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool) -> Markup {
                         }
                     }
                 }
+                @for item in &equipment {
+                    li class="equipment" { (item) }
+                }
             }
-        }
-
-        @if !equipment.is_empty() {
-            h2 { "Equipment" }
-            p { (equipment.join(", ")) }
         }
 
         div class="section-header" {
@@ -1910,7 +1912,10 @@ fn parse_and_render_cooklang(
     for cw in &recipe.cookware {
         use cooklang::model::ComponentRelation;
         if matches!(cw.relation, ComponentRelation::Definition { .. }) {
-            equipment.push(cw.alias.as_deref().unwrap_or(&cw.name).to_string());
+            let name = cw.alias.as_deref().unwrap_or(&cw.name).to_string();
+            if !equipment.contains(&name) {
+                equipment.push(name);
+            }
         }
     }
 
