@@ -58,3 +58,31 @@ pub struct Comment {
     pub time_ago: String,
     pub children: Vec<Comment>,
 }
+
+/// CID and MIME type of a recipe record's image, from its JSON blob reference.
+pub fn image_ref(image: Option<&serde_json::Value>) -> (Option<String>, Option<String>) {
+    let text = |pointer: &str| {
+        image
+            .and_then(|image| image.pointer(pointer))
+            .and_then(|value| value.as_str())
+            .map(String::from)
+    };
+    (text("/ref/$link"), text("/mimeType"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_image_from_blob_reference() {
+        let image = serde_json::json!({
+            "$type": "blob",
+            "ref": { "$link": "bafkreiabc" },
+            "mimeType": "image/png",
+            "size": 123,
+        });
+        assert_eq!(image_ref(Some(&image)), (Some("bafkreiabc".into()), Some("image/png".into())));
+        assert_eq!(image_ref(None), (None, None));
+    }
+}

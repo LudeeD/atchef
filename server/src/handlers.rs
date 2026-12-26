@@ -1,7 +1,7 @@
 use atproto_api::Agent;
 use axum::{
     extract::{Multipart, Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Redirect, Response},
     Form, Json,
 };
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 
 use crate::lexicons::eu::atchef::recipe::RecordData;
+use crate::models::recipe::image_ref;
 use crate::models::{Recipe, RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
 use crate::views::{base_layout, base_layout_with_user, login_page, recipe_form_page, recipe_list, recipe_page};
@@ -131,7 +132,10 @@ pub async fn recipe(
     let user = session.get::<AuthenticatedUser>(USER_KEY).await.ok().flatten();
     let result = async {
         // Cache-first: try DB before hitting PDS
-        if let Ok(Some(row)) = db::get_recipe(&state.sqlite_pool, &handle, &rkey).await {
+        let cached = db::get_recipe(&state.sqlite_pool, &handle, &rkey).await.ok().flatten();
+        // Older versions of the sync saved images without their CID; refetch those
+        let cached = cached.filter(|row| row.image_cid.is_some() || row.image_mime_type.is_none());
+        if let Some(row) = cached {
             let author_info = crate::models::AuthorInfo::basic(row.author_handle.clone());
             
             return Ok(RecipeDetail {
@@ -167,6 +171,7 @@ pub async fn recipe(
 
         let author_info = crate::models::AuthorInfo::basic(handle.clone());
         
+        let (image_cid, image_mime_type) = image_ref(record.value.image.as_ref());
         let recipe_detail = RecipeDetail {
             id: rkey.clone(),
             name: record.value.name.clone(),
@@ -179,15 +184,8 @@ pub async fn recipe(
             description: record.value.description.clone(),
             prep_time: record.value.prep_time.map(|v| v as u32),
             cook_time: record.value.cook_time.map(|v| v as u32),
-            image_cid: record.value.image.as_ref()
-                .and_then(|img| img.get("ref"))
-                .and_then(|r| r.get("$link"))
-                .and_then(|cid| cid.as_str())
-                .map(String::from),
-            image_mime_type: record.value.image.as_ref()
-                .and_then(|img| img.get("mimeType"))
-                .and_then(|mime| mime.as_str())
-                .map(String::from),
+            image_cid,
+            image_mime_type,
         };
 
         let uri = format!("at://{}/eu.atchef.recipe/{}", did, rkey);
@@ -205,13 +203,8 @@ pub async fn recipe(
             recipe_detail.description.as_deref(),
             recipe_detail.prep_time,
             recipe_detail.cook_time,
-            record.value.image.as_ref()
-                .and_then(|img| img.get("ref"))
-                .and_then(|r| r.get("$link"))
-                .and_then(|cid| cid.as_str()),
-            record.value.image.as_ref()
-                .and_then(|img| img.get("mimeType"))
-                .and_then(|mime| mime.as_str()),
+            recipe_detail.image_cid.as_deref(),
+            recipe_detail.image_mime_type.as_deref(),
         )
         .await;
 
@@ -593,7 +586,7 @@ pub struct RecipeFormData {
 }
 
 // Photos to parse aren't stored, so we allow a larger size than uploaded images.
-const MAX_PARSE_IMAGE_SIZE_BYTES: usize = 8 * 1024 * 1024; // 8MB
+pub const MAX_PARSE_IMAGE_SIZE_BYTES: usize = 8 * 1024 * 1024; // 8MB
 
 /// Parse a recipe photo into form fields via Gemini. Returns JSON for the
 /// new-recipe form to prefill. Does not store the image.
@@ -1032,7 +1025,7 @@ pub async fn update_recipe(
         let prep_time = if form.prep_time > 0 { Some(form.prep_time) } else { None };
         let cook_time = if form.cook_time > 0 { Some(form.cook_time) } else { None };
 
-        // Fetch existing record to preserve created_at and image
+        // Existing recipe, to preserve created_at
         let existing = db::get_recipe(&state.sqlite_pool, &handle, &rkey).await?
             .ok_or_else(|| anyhow::anyhow!("Recipe not found"))?;
 
@@ -1045,18 +1038,16 @@ pub async fn update_recipe(
         let converted_image = if let Some(ref blob) = image_blob {
             Some(convert_blob_ref(blob)?)
         } else {
-            // Preserve existing image if no new one uploaded
-            existing.image_cid.as_ref().and_then(|cid| {
-                let mime = existing.image_mime_type.as_deref().unwrap_or("image/jpeg");
-                use atrium_api::types::{BlobRef, TypedBlobRef, Blob};
-                use std::str::FromStr;
-                let cid_val = ipld_core::cid::Cid::from_str(cid).ok()?;
-                Some(BlobRef::Typed(TypedBlobRef::Blob(Blob {
-                    r#ref: atrium_api::types::CidLink(cid_val),
-                    mime_type: mime.to_string(),
-                    size: 0,
-                })))
-            })
+            // Keep the current image. Read it from the PDS, not our cache: whatever
+            // we write here replaces the user's record.
+            let current = agent
+                .repo()
+                .get_record::<serde_json::Value>(&user.did, "eu.atchef.recipe", &rkey)
+                .await?;
+            match current.value.get("image") {
+                Some(image) => Some(serde_json::from_value(image.clone())?),
+                None => None,
+            }
         };
 
         let created_at = atrium_api::types::string::Datetime::new(
@@ -1078,10 +1069,8 @@ pub async fn update_recipe(
         agent.repo().put_record(&user.did, "eu.atchef.recipe", &rkey, &record).await?;
 
         let uri = format!("at://{}/eu.atchef.recipe/{}", user.did, rkey);
-        let image_cid_ref = image_blob.as_ref().map(|b| b.cid());
-        let image_mime_ref = image_blob.as_ref().map(|b| b.mime_type.as_str());
-        let final_cid = image_cid_ref.as_deref().or(existing.image_cid.as_deref());
-        let final_mime = image_mime_ref.or(existing.image_mime_type.as_deref());
+        let image = record.image.as_ref().map(serde_json::to_value).transpose()?;
+        let (image_cid, image_mime_type) = image_ref(image.as_ref());
         db::save_recipe(
             &state.sqlite_pool,
             &uri,
@@ -1096,8 +1085,8 @@ pub async fn update_recipe(
             record.description.as_deref(),
             record.prep_time.map(|v| v as u32),
             record.cook_time.map(|v| v as u32),
-            final_cid,
-            final_mime,
+            image_cid.as_deref(),
+            image_mime_type.as_deref(),
         ).await?;
 
         Ok::<_, anyhow::Error>(())
@@ -1132,62 +1121,49 @@ pub async fn serve_blob(
     Path(cid): Path<String>,
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    // Try to get blob from cache first
-    match state.blob_cache.get(&cid).await {
-        Ok(Some(cached_blob)) => {
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                header::CONTENT_TYPE,
-                cached_blob.mime_type.parse().unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
-            );
-            headers.insert(
-                header::CONTENT_LENGTH,
-                cached_blob.size.to_string().parse().unwrap(),
-            );
-            headers.insert(
-                header::CACHE_CONTROL,
-                "public, max-age=31536000, immutable".parse().unwrap(), // 1 year cache
-            );
-            headers.insert(
-                header::ETAG,
-                format!(r#""{}""#, cid).parse().unwrap(),
-            );
-            Ok((headers, cached_blob.data))
-        }
-        Ok(None) => {
-            // Cache miss - need to fetch from PDS and cache it
-            match fetch_and_cache_blob(&cid, &state).await {
-                Ok(Some(blob_data)) => {
-                    let mut headers = HeaderMap::new();
-                    headers.insert(
-                        header::CONTENT_TYPE,
-                        blob_data.1.parse().unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
-                    );
-                    headers.insert(
-                        header::CONTENT_LENGTH,
-                        blob_data.0.len().to_string().parse().unwrap(),
-                    );
-                    headers.insert(
-                        header::CACHE_CONTROL,
-                        "public, max-age=31536000, immutable".parse().unwrap(),
-                    );
-                    headers.insert(
-                        header::ETAG,
-                        format!(r#""{}""#, cid).parse().unwrap(),
-                    );
-                    Ok((headers, blob_data.0))
-                }
-                Ok(None) => Err(StatusCode::NOT_FOUND),
-                Err(e) => {
-                    tracing::error!("Failed to fetch blob {}: {}", cid, e);
-                    Err(StatusCode::INTERNAL_SERVER_ERROR)
-                }
+    let data = match state.blob_cache.get(&cid).await {
+        Ok(Some(cached_blob)) => cached_blob.data,
+        // Cache miss - need to fetch from PDS and cache it
+        Ok(None) => match fetch_and_cache_blob(&cid, &state).await {
+            Ok(Some((data, _))) => data,
+            Ok(None) => return Err(StatusCode::NOT_FOUND),
+            Err(e) => {
+                tracing::error!("Failed to fetch blob {}: {}", cid, e);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
-        }
+        },
         Err(e) => {
             tracing::error!("Blob cache error for {}: {}", cid, e);
-            Err(StatusCode::INTERNAL_SERVER_ERROR)
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
+    };
+
+    // Blobs come from servers we don't control, so never trust their declared
+    // type: HTML served from our domain could act as the signed-in user.
+    let Some(content_type) = image_content_type(&data) else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable".to_string()),
+            (header::ETAG, format!("\"{}\"", cid)),
+        ],
+        data,
+    ))
+}
+
+/// Detect the image types we allow from their file signature.
+fn image_content_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
     }
 }
 
@@ -1345,6 +1321,40 @@ pub async fn admin_login(
     }
 }
 
+/// All recipe rkeys in a user's repo. Fails unless every page could be read.
+async fn list_recipe_rkeys(
+    client: &reqwest::Client,
+    pds_url: &str,
+    did: &str,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    #[derive(Deserialize)]
+    struct ListRecord { uri: String }
+    #[derive(Deserialize)]
+    struct ListResponse { records: Vec<ListRecord>, cursor: Option<String> }
+
+    let mut rkeys = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut url = format!(
+            "{}/xrpc/com.atproto.repo.listRecords?repo={}&collection=eu.atchef.recipe&limit=100",
+            pds_url.trim_end_matches('/'),
+            urlencoding::encode(did),
+        );
+        if let Some(c) = &cursor {
+            url.push_str(&format!("&cursor={}", urlencoding::encode(c)));
+        }
+        let page: ListResponse = client.get(&url).send().await?.error_for_status()?.json().await?;
+        if page.records.is_empty() {
+            return Ok(rkeys);
+        }
+        rkeys.extend(page.records.iter().filter_map(|r| r.uri.split('/').last()).map(String::from));
+        if page.cursor.is_none() {
+            return Ok(rkeys);
+        }
+        cursor = page.cursor;
+    }
+}
+
 pub async fn admin_cleanup(State(state): State<AppState>, session: Session) -> Response {
     if state.admin_token.is_none() {
         return StatusCode::NOT_FOUND.into_response();
@@ -1355,11 +1365,6 @@ pub async fn admin_cleanup(State(state): State<AppState>, session: Session) -> R
 
     #[derive(sqlx::FromRow)]
     struct AuthorRow { author_did: String, author_handle: String }
-
-    #[derive(serde::Deserialize)]
-    struct ListRecord { uri: String }
-    #[derive(serde::Deserialize)]
-    struct ListResponse { records: Vec<ListRecord> }
 
     let authors = sqlx::query_as::<_, AuthorRow>(
         "SELECT DISTINCT author_did, author_handle FROM recipes"
@@ -1380,47 +1385,14 @@ pub async fn admin_cleanup(State(state): State<AppState>, session: Session) -> R
             }
         };
 
-        // Paginate through all recipe records on the PDS
-        let mut valid_rkeys = std::collections::HashSet::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let mut url = format!(
-                "{}/xrpc/com.atproto.repo.listRecords?repo={}&collection=eu.atchef.recipe&limit=100",
-                pds_url.trim_end_matches('/'),
-                urlencoding::encode(&author.author_did),
-            );
-            if let Some(ref c) = cursor {
-                url.push_str(&format!("&cursor={}", urlencoding::encode(c)));
+        // Without the complete list we can't tell which recipes are stale
+        let valid_rkeys = match list_recipe_rkeys(&state.http_client, &pds_url, &author.author_did).await {
+            Ok(rkeys) => rkeys,
+            Err(e) => {
+                errors.push(format!("{}: skipped — {}", author.author_handle, e));
+                continue;
             }
-            match state.http_client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<ListResponse>().await {
-                        Ok(list) => {
-                            let done = list.records.len() < 100;
-                            cursor = list.records.last().map(|r| r.uri.clone());
-                            for r in list.records {
-                                if let Some(rkey) = r.uri.split('/').last() {
-                                    valid_rkeys.insert(rkey.to_string());
-                                }
-                            }
-                            if done { break; }
-                        }
-                        Err(e) => {
-                            errors.push(format!("{}: failed to parse response — {}", author.author_handle, e));
-                            break;
-                        }
-                    }
-                }
-                Ok(resp) => {
-                    errors.push(format!("{}: PDS returned {}", author.author_handle, resp.status()));
-                    break;
-                }
-                Err(e) => {
-                    errors.push(format!("{}: request failed — {}", author.author_handle, e));
-                    break;
-                }
-            }
-        }
+        };
 
         // Find local rkeys that no longer exist on PDS
         let local: Vec<String> = sqlx::query_scalar(
@@ -1467,4 +1439,54 @@ pub async fn admin_fix_image_cache(State(state): State<AppState>, session: Sessi
         Err(e) => crate::views::admin_simple_result_page("Fix image cache", &format!("Error: {}", e)),
     };
     base_layout("Admin | AtChef", content).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::get, Router};
+    use std::collections::HashMap;
+
+    #[test]
+    fn only_real_images_get_a_content_type() {
+        assert_eq!(image_content_type(b"\x89PNG\r\n\x1a\n..."), Some("image/png"));
+        assert_eq!(image_content_type(b"\xff\xd8\xff\xe0..."), Some("image/jpeg"));
+        assert_eq!(image_content_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(image_content_type(b"<script>alert(1)</script>"), None);
+        assert_eq!(image_content_type(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), None);
+        assert_eq!(image_content_type(b"RIFF"), None);
+    }
+
+    #[tokio::test]
+    async fn listing_rkeys_reads_every_page_or_fails() {
+        // Two pages for did:ok; the second page fails for did:broken
+        async fn list(Query(q): Query<HashMap<String, String>>) -> Response {
+            match (q["repo"].as_str(), q.get("cursor").map(String::as_str)) {
+                (_, None) => Json(serde_json::json!({"records": [{"uri": "at://x/c/one"}], "cursor": "next"})).into_response(),
+                ("did:ok", Some("next")) => Json(serde_json::json!({"records": [{"uri": "at://x/c/two"}]})).into_response(),
+                _ => StatusCode::BAD_GATEWAY.into_response(),
+            }
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pds = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/xrpc/com.atproto.repo.listRecords", get(list));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = reqwest::Client::new();
+        let rkeys = list_recipe_rkeys(&client, &pds, "did:ok").await.unwrap();
+        assert_eq!(rkeys, ["one".to_string(), "two".to_string()].into());
+        assert!(list_recipe_rkeys(&client, &pds, "did:broken").await.is_err());
+    }
+
+    #[test]
+    fn existing_image_survives_an_edit_unchanged() {
+        let image = serde_json::json!({
+            "$type": "blob",
+            "ref": { "$link": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku" },
+            "mimeType": "image/png",
+            "size": 4321,
+        });
+        let blob: atrium_api::types::BlobRef = serde_json::from_value(image.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&blob).unwrap(), image);
+    }
 }

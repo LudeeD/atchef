@@ -1,6 +1,7 @@
 use anyhow::Context;
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{get, post},
 };
 use sqlx::SqlitePool;
@@ -140,7 +141,7 @@ async fn main() {
             .unwrap_or_else(|_| "gemini-2.5-flash-lite".to_string()),
     };
 
-    tokio::spawn(sync::run(state.http_client.clone(), state.sqlite_pool.clone(), state.blob_cache.clone()));
+    tokio::spawn(sync::run(state.http_client.clone(), state.sqlite_pool.clone()));
 
     let app = Router::new()
         .route("/", get(handlers::home))
@@ -156,7 +157,12 @@ async fn main() {
             "/recipe/new",
             get(handlers::new_recipe_form).post(handlers::create_recipe),
         )
-        .route("/recipe/parse-image", post(handlers::parse_recipe_image))
+        .route(
+            "/recipe/parse-image",
+            // Axum's default limit is 2MB; allow some extra for the multipart framing
+            post(handlers::parse_recipe_image)
+                .layer(DefaultBodyLimit::max(handlers::MAX_PARSE_IMAGE_SIZE_BYTES + 64 * 1024)),
+        )
         .route(
             "/login",
             get(handlers::login_page_handler).post(handlers::login_start),
