@@ -71,13 +71,17 @@ const CSS: &str = r#"
   --color-code-bg: #1a1a1a;          /* dark code background */
 }
 
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
 body {
   font-family: var(--font-body);
   font-size: 18px;
   line-height: 1.55;
   color: var(--color-text-primary);
   background: var(--color-background);
-  max-width: 600px;
+  max-width: 640px; /* 600px plus padding */
   margin: 0 auto;
   padding: 20px;
 }
@@ -445,22 +449,18 @@ dd {
   margin-bottom: 5px; 
 }
 .form-group input,
-.form-group textarea { 
-  width: 100%; 
-  padding: 8px; 
-  border: 1px solid var(--color-border); 
-  border-radius: 4px; 
-  font-family: inherit; 
-  font-size: 15px; 
+.form-group textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 16px; /* iPhones zoom in on anything smaller */
   background: var(--color-background);
   color: var(--color-text-primary);
 }
-.form-group textarea { 
-  resize: vertical; 
-  min-height: 200px; 
-  font-family: ui-monospace, monospace; 
-  font-size: 14px; 
-  line-height: 1.5; 
+.form-group textarea {
+  resize: vertical;
 }
 .form-row { 
   display: flex; 
@@ -498,17 +498,21 @@ dd {
   background: var(--color-bg-subtle, rgba(0,0,0,0.02));
 }
 
-.parse-box > label {
-  display: block;
-  margin-bottom: 10px;
-  font-weight: 600;
+/* The label is the button; the input stays reachable by keyboard */
+.parse-box input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
 }
-
-.parse-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+.parse-box input:focus-visible + label {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.parse-box label {
+  display: inline-block;
+}
+.parse-box p {
+  margin: 0 0 12px;
 }
 
 .parse-status {
@@ -521,8 +525,11 @@ dd {
 .parse-status.success { color: var(--color-success, #2e7d32); }
 .parse-status.error { color: var(--color-error, #c62828); }
 
+.image-preview[hidden], .remove-image-btn[hidden] {
+  display: none !important;
+}
 .image-preview {
-  margin-top: 10px;
+  margin-bottom: 8px;
   position: relative;
   display: inline-block;
 }
@@ -695,6 +702,8 @@ dd {
   border: none;
   padding: 0;
   min-height: 300px;
+  font-family: ui-monospace, monospace;
+  line-height: 1.5;
   background: var(--color-background);
   color: var(--color-text-primary);
 }
@@ -1331,10 +1340,33 @@ pub fn login_page(error: Option<&str>) -> Markup {
     }
 }
 
-pub fn recipe_form_page(error: Option<&str>) -> Markup {
+pub struct RecipeFields<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub portions: u64,
+    pub prep_time: u64,
+    pub cook_time: u64,
+    pub content: &'a str,
+    pub image_cid: Option<&'a str>,
+}
+
+impl RecipeFields<'_> {
+    pub const EMPTY: RecipeFields<'static> = RecipeFields {
+        name: "",
+        description: "",
+        portions: 4,
+        prep_time: 15,
+        cook_time: 30,
+        content: "",
+        image_cid: None,
+    };
+}
+
+const CONTENT_PLACEHOLDER: &str = "Mix @bread flour{500%g} and @water{350%g}.\n\nAdd @sourdough starter{100%g} and @salt{10%g}.\n\nBake in #Dutch oven{} for ~{25%minutes}.";
+
+pub fn recipe_form_page(fields: &RecipeFields, error: Option<&str>) -> Markup {
     html! {
         h1 { "New Recipe" }
-        p { "Create a new recipe using Cooklang format." }
 
         @if let Some(err) = error {
             p class="error" { (err) }
@@ -1342,77 +1374,13 @@ pub fn recipe_form_page(error: Option<&str>) -> Markup {
 
         form method="post" action="/recipe/new" class="recipe-form" enctype="multipart/form-data" {
             div class="parse-box" {
-                label for="parse-image" { "✨ Autofill from a photo " span class="form-note" { "(optional — upload a photo of a recipe and we'll fill in the form)" } }
-                div class="parse-controls" {
-                    input type="file" id="parse-image" accept="image/png,image/jpeg,image/webp";
-                    button type="button" id="parse-btn" class="btn-secondary" { "Parse photo" }
-                }
-                span id="parse-status" class="parse-status" {}
+                p { strong { "✨ Autofill from a photo" } br; "Got it in a cookbook or on a card? We'll fill in the form for you." }
+                input type="file" id="parse-image" accept="image/png,image/jpeg,image/webp";
+                label for="parse-image" class="home-btn secondary" { "Choose photo" }
+                span id="parse-status" class="parse-status" role="status" {}
             }
 
-            div class="form-group" {
-                label for="name" { "Recipe Name" }
-                input type="text" id="name" name="name" placeholder="e.g., Perfect Sourdough Bread" required;
-            }
-
-            div class="form-group" {
-                label for="description" { "Description" }
-                textarea id="description" name="description" rows="2" placeholder="A brief description of this recipe..." style="min-height: auto;" {}
-            }
-
-            div class="form-group" {
-                label for="recipe-image" { "Recipe Image " span class="form-note" { "(optional, max 1MB)" } }
-                input type="file" id="recipe-image" name="recipe-image" accept="image/png,image/jpeg,image/webp";
-                div id="image-preview" class="image-preview" style="display: none;" {
-                    img id="preview-img" alt="Preview";
-                    button type="button" id="remove-image" class="remove-image-btn" { "Remove" }
-                }
-            }
-
-            div class="form-row" {
-                div class="form-group" {
-                    label for="portions" { "Servings" }
-                    input type="number" id="portions" name="portions" min="1" value="4" required;
-                }
-                div class="form-group" {
-                    label for="prep_time" { "Prep (min)" }
-                    input type="number" id="prep_time" name="prep_time" min="0" value="15" required;
-                }
-                div class="form-group" {
-                    label for="cook_time" { "Cook (min)" }
-                    input type="number" id="cook_time" name="cook_time" min="0" value="30" required;
-                }
-            }
-
-            div class="form-group" {
-                label { "Recipe Content" }
-                div class="editor-tabs" {
-                    button type="button" class="editor-tab active" data-tab="write" { "Write" }
-                    button type="button" class="editor-tab" data-tab="preview" { "Preview" }
-                }
-                div class="editor-panel active" data-panel="write" {
-                    textarea id="content" name="content" rows="15" placeholder="Write your recipe in Cooklang format..." required {
-                        "Mix @bread flour{500%g} and @water{350%g}.\n\nAdd @sourdough starter{100%g} and @salt{10%g}.\n\nBake in #Dutch oven{} for ~{25%minutes}."
-                    }
-                }
-                div class="editor-panel" data-panel="preview" {
-                    div class="preview-section" {
-                        div id="preview-content" class="preview-content" {
-                            p class="preview-placeholder" { "Start typing to see a preview of your recipe..." }
-                        }
-                        div id="preview-ingredients" class="preview-ingredients" {}
-                    }
-                }
-                p class="help-text" {
-                    "Use "
-                    code { "@ingredient{amount}" }
-                    " for ingredients, "
-                    code { "#equipment{}" }
-                    " for equipment, and "
-                    code { "~{time}" }
-                    " for timers."
-                }
-            }
+            (recipe_fields(fields))
 
             div class="form-actions" {
                 button type="submit" class="btn-primary" { "Create Recipe" }
@@ -1427,15 +1395,10 @@ pub fn recipe_form_page(error: Option<&str>) -> Markup {
 pub fn edit_recipe_form_page(
     handle: &str,
     rkey: &str,
-    name: &str,
-    description: &str,
-    portions: u64,
-    prep_time: u64,
-    cook_time: u64,
-    content: &str,
+    fields: &RecipeFields,
     error: Option<&str>,
 ) -> Markup {
-    let action = format!("/profile/{}/recipe/{}/edit", handle, rkey);
+    let recipe_url = format!("/profile/{}/recipe/{}", handle, rkey);
     html! {
         h1 { "Edit Recipe" }
 
@@ -1443,63 +1406,80 @@ pub fn edit_recipe_form_page(
             p class="error" { (err) }
         }
 
-        form method="post" action=(action) class="recipe-form" enctype="multipart/form-data" {
-            div class="form-group" {
-                label for="name" { "Recipe Name" }
-                input type="text" id="name" name="name" value=(name) required;
-            }
-
-            div class="form-group" {
-                label for="description" { "Description" }
-                textarea id="description" name="description" rows="2" style="min-height: auto;" { (description) }
-            }
-
-            div class="form-group" {
-                label for="recipe-image" { "Recipe Image " span class="form-note" { "(optional, replaces existing)" } }
-                input type="file" id="recipe-image" name="recipe-image" accept="image/png,image/jpeg,image/webp";
-            }
-
-            div class="form-row" {
-                div class="form-group" {
-                    label for="portions" { "Servings" }
-                    input type="number" id="portions" name="portions" min="1" value=(portions) required;
-                }
-                div class="form-group" {
-                    label for="prep_time" { "Prep (min)" }
-                    input type="number" id="prep_time" name="prep_time" min="0" value=(prep_time) required;
-                }
-                div class="form-group" {
-                    label for="cook_time" { "Cook (min)" }
-                    input type="number" id="cook_time" name="cook_time" min="0" value=(cook_time) required;
-                }
-            }
-
-            div class="form-group" {
-                label { "Recipe Content" }
-                div class="editor-tabs" {
-                    button type="button" class="editor-tab active" data-tab="write" { "Write" }
-                    button type="button" class="editor-tab" data-tab="preview" { "Preview" }
-                }
-                div class="editor-panel active" data-panel="write" {
-                    textarea id="content" name="content" rows="15" required { (content) }
-                }
-                div class="editor-panel" data-panel="preview" {
-                    div class="preview-section" {
-                        div id="preview-content" class="preview-content" {
-                            p class="preview-placeholder" { "Start typing to see a preview..." }
-                        }
-                        div id="preview-ingredients" class="preview-ingredients" {}
-                    }
-                }
-            }
+        form method="post" action=(format!("{}/edit", recipe_url)) class="recipe-form" enctype="multipart/form-data" {
+            (recipe_fields(fields))
 
             div class="form-actions" {
                 button type="submit" class="btn-primary" { "Save Changes" }
-                a href=(format!("/profile/{}/recipe/{}", handle, rkey)) class="btn-secondary" { "Cancel" }
+                a href=(recipe_url) class="btn-secondary" { "Cancel" }
             }
         }
 
         script { (PreEscaped(RECIPE_FORM_JS)) }
+    }
+}
+
+fn recipe_fields(fields: &RecipeFields) -> Markup {
+    html! {
+        div class="form-group" {
+            label for="name" { "Recipe Name" }
+            input type="text" id="name" name="name" value=(fields.name) placeholder="e.g., Perfect Sourdough Bread" required;
+        }
+
+        div class="form-group" {
+            label for="description" { "Description " span class="form-note" { "(optional)" } }
+            textarea id="description" name="description" rows="2" { (fields.description) }
+        }
+
+        div class="form-group" {
+            label for="recipe-image" { "Photo " span class="form-note" { "(optional)" } }
+            div id="image-preview" class="image-preview" hidden[fields.image_cid.is_none()] {
+                img id="preview-img" alt="Recipe photo" src=[fields.image_cid.map(|cid| format!("/blob/{}", cid))];
+                button type="button" id="remove-image" class="remove-image-btn" aria-label="Undo photo choice" hidden { "✕" }
+            }
+            input type="file" id="recipe-image" name="recipe-image" accept="image/png,image/jpeg,image/webp";
+        }
+
+        div class="form-row" {
+            div class="form-group" {
+                label for="portions" { "Servings" }
+                input type="number" id="portions" name="portions" min="1" value=(fields.portions) required;
+            }
+            div class="form-group" {
+                label for="prep_time" { "Prep (min)" }
+                input type="number" id="prep_time" name="prep_time" min="0" value=(fields.prep_time) required;
+            }
+            div class="form-group" {
+                label for="cook_time" { "Cook (min)" }
+                input type="number" id="cook_time" name="cook_time" min="0" value=(fields.cook_time) required;
+            }
+        }
+
+        div class="form-group" {
+            label for="content" { "Recipe" }
+            div class="editor-tabs" {
+                button type="button" class="editor-tab active" data-tab="write" { "Write" }
+                button type="button" class="editor-tab" data-tab="preview" { "Preview" }
+            }
+            div class="editor-panel active" data-panel="write" {
+                textarea id="content" name="content" rows="15" placeholder=(CONTENT_PLACEHOLDER) required { (fields.content) }
+            }
+            div class="editor-panel" data-panel="preview" {
+                div class="preview-section" {
+                    div id="preview-content" class="preview-content" {}
+                    div id="preview-ingredients" class="preview-ingredients" {}
+                }
+            }
+            p class="help-text" {
+                "Use "
+                code { "@ingredient{amount%unit}" }
+                " for ingredients, "
+                code { "#equipment{}" }
+                " for equipment, and "
+                code { "~{10%minutes}" }
+                " for timers."
+            }
+        }
     }
 }
 
@@ -1636,7 +1616,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             // Render ingredients with highlighting
             rendered = rendered.replace(/@([^@{]+)\{([^}]*)\}/g, (match, name, spec) => {
-                const amount = spec.replace(/%([^,]+)/, ', $1');
+                const amount = spec.replace('%', ' ');
                 const display = amount ? `${name} <span class="amount">${amount}</span>` : name;
                 return `<span class="ingredient">${display}</span>`;
             });
@@ -1648,7 +1628,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             // Render timers
             rendered = rendered.replace(/~\{([^}]+)\}/g, (match, time) => {
-                return `<span class="timer">⏱ ${time}</span>`;
+                return `<span class="timer">⏱ ${time.replace('%', ' ')}</span>`;
             });
 
             html += `<p>${rendered}</p>`;
@@ -1658,7 +1638,8 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function updatePreview() {
-        const text = contentTextarea.value;
+        // Escaped, because the preview is inserted as HTML
+        const text = contentTextarea.value.replace(/&/g, '&amp;').replace(/</g, '&lt;');
         if (!text.trim()) {
             previewContent.innerHTML = '<p class="preview-placeholder">Start typing to see a preview of your recipe...</p>';
             previewIngredients.innerHTML = '';
@@ -1702,62 +1683,78 @@ document.addEventListener('DOMContentLoaded', function() {
     const previewImg = document.getElementById('preview-img');
     const removeImageBtn = document.getElementById('remove-image');
 
-    if (imageInput && imagePreview && previewImg && removeImageBtn) {
-        imageInput.addEventListener('change', function(e) {
-            const file = e.target.files[0];
-            if (file) {
-                // Check file size
-                const MAX_IMAGE_SIZE = 1048576; // 1MB in bytes
-                if (file.size > MAX_IMAGE_SIZE) {
-                    alert('File size must be less than 1MB');
-                    imageInput.value = '';
-                    return;
-                }
+    const currentImage = previewImg.getAttribute('src'); // set when editing
 
-                // Check file type
-                if (!file.type.match(/^image\/(png|jpeg|webp)$/)) {
-                    alert('Only PNG, JPEG, and WebP images are allowed');
-                    imageInput.value = '';
-                    return;
-                }
-
-                const reader = new FileReader();
-                reader.onload = function(e) {
-                    previewImg.src = e.target.result;
-                    imagePreview.style.display = 'inline-block';
-                };
-                reader.readAsDataURL(file);
-            }
-        });
-
-        removeImageBtn.addEventListener('click', function() {
-            imageInput.value = '';
-            imagePreview.style.display = 'none';
-            previewImg.src = '';
-        });
+    function resetImage() {
+        imageInput.value = '';
+        imagePreview.hidden = !currentImage;
+        removeImageBtn.hidden = true;
+        if (currentImage) previewImg.src = currentImage;
     }
+
+    // Re-save the photo small enough to publish. This also drops its metadata:
+    // phones store the GPS location in photos, and recipes are public.
+    async function preparePhoto(file) {
+        const bitmap = await createImageBitmap(file);
+        for (const maxSide of [1600, 1200, 800]) {
+            const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(bitmap.width * scale);
+            canvas.height = Math.round(bitmap.height * scale);
+            const context = canvas.getContext('2d');
+            context.fillStyle = '#fff'; // JPEG has no transparency
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+            if (blob && blob.size <= 1000000) {
+                return new File([blob], 'photo.jpg', { type: 'image/jpeg' });
+            }
+        }
+        throw new Error('photo is still too large');
+    }
+
+    const submitBtn = document.querySelector('.recipe-form [type="submit"]');
+    imageInput.addEventListener('change', async function() {
+        const file = imageInput.files[0];
+        if (!file) return resetImage();
+        submitBtn.disabled = true; // never upload the original
+        try {
+            const photo = await preparePhoto(file);
+            const files = new DataTransfer();
+            files.items.add(photo);
+            imageInput.files = files.files;
+            previewImg.src = URL.createObjectURL(photo);
+            imagePreview.hidden = false;
+            removeImageBtn.hidden = false;
+        } catch (err) {
+            alert("Sorry, we couldn't use that photo. Please try another one.");
+            resetImage();
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+    removeImageBtn.addEventListener('click', resetImage);
 
     // Autofill from a photo via the LLM parser
     const parseInput = document.getElementById('parse-image');
-    const parseBtn = document.getElementById('parse-btn');
     const parseStatus = document.getElementById('parse-status');
 
-    if (parseInput && parseBtn && parseStatus) {
-        parseBtn.addEventListener('click', async function() {
+    if (parseInput) {
+        parseInput.addEventListener('change', async function() {
             const file = parseInput.files[0];
-            if (!file) {
-                parseStatus.textContent = 'Choose a photo first.';
-                parseStatus.className = 'parse-status error';
+            if (!file) return;
+            if (contentTextarea.value.trim() && !confirm('Replace what you have written with the recipe from this photo?')) {
+                parseInput.value = '';
                 return;
             }
 
-            parseBtn.disabled = true;
             parseStatus.textContent = 'Reading photo…';
             parseStatus.className = 'parse-status loading';
 
             try {
                 const formData = new FormData();
                 formData.append('image', file);
+                parseInput.disabled = true;
                 const resp = await fetch('/recipe/parse-image', { method: 'POST', body: formData });
                 if (!resp.ok) {
                     const msg = await resp.text();
@@ -1775,13 +1772,14 @@ document.addEventListener('DOMContentLoaded', function() {
                     updatePreview();
                 }
 
-                parseStatus.textContent = 'Filled in from photo — review and edit before saving.';
+                parseStatus.textContent = 'Done. Check it over before saving.';
                 parseStatus.className = 'parse-status success';
             } catch (err) {
                 parseStatus.textContent = err.message || 'Could not parse that photo.';
                 parseStatus.className = 'parse-status error';
             } finally {
-                parseBtn.disabled = false;
+                parseInput.disabled = false;
+                parseInput.value = ''; // so the same photo can be tried again
             }
         });
     }
@@ -2033,6 +2031,19 @@ mod tests {
         assert!(html.contains(r#"<span class="equipment">pan</span>"#));
         assert!(html.contains(r#"<span class="timer">3 min</span>"#));
         assert!(!html.contains("tbsp"));
+    }
+
+    #[test]
+    fn form_shows_example_only_as_placeholder() {
+        let new = recipe_form_page(&RecipeFields::EMPTY, None).into_string();
+        assert!(new.contains(r#"placeholder="Mix @bread flour"#));
+        assert!(new.contains(r#"required></textarea>"#));
+        assert!(!new.contains("src=\"/blob/"));
+
+        let fields = RecipeFields { content: "Boil <eggs>", image_cid: Some("abc"), ..RecipeFields::EMPTY };
+        let edit = edit_recipe_form_page("me.test", "r1", &fields, None).into_string();
+        assert!(edit.contains("Boil &lt;eggs&gt;</textarea>"));
+        assert!(edit.contains(r#"src="/blob/abc""#));
     }
 
     #[test]

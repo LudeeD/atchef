@@ -13,14 +13,14 @@ use crate::lexicons::eu::atchef::recipe::RecordData;
 use crate::models::recipe::image_ref;
 use crate::models::{RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
-use crate::views::{base_layout, base_layout_with_user, login_page, recipe_form_page, recipe_list, recipe_page};
+use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, login_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
 use crate::{AppState, db};
 
 const PENDING_AUTH_KEY: &str = "pending_auth";
 const USER_KEY: &str = "user";
 
 // Image upload configuration
-const MAX_IMAGE_SIZE_BYTES: usize = 1024 * 1024; // 1MB
+const MAX_IMAGE_SIZE_BYTES: usize = 1_000_000; // same as maxSize in the recipe lexicon
 const ALLOWED_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
 
 /// Convert from our atproto_api::BlobRef to atrium_api::types::BlobRef
@@ -660,11 +660,37 @@ pub async fn parse_recipe_image(
 pub async fn new_recipe_form(session: Session) -> Response {
     match session.get::<AuthenticatedUser>(USER_KEY).await {
         Ok(Some(user)) => {
-            let content = recipe_form_page(None);
+            let content = recipe_form_page(&RecipeFields::EMPTY, None);
             base_layout_with_user("New Recipe | AtChef", content, Some(&user.handle)).into_response()
         }
         _ => Redirect::to("/login").into_response(),
     }
+}
+
+impl RecipeFormData {
+    /// For showing the form again after an error, without losing what was typed.
+    fn fields<'a>(&'a self, image_cid: Option<&'a str>) -> RecipeFields<'a> {
+        RecipeFields {
+            name: &self.name,
+            description: &self.description,
+            portions: self.portions,
+            prep_time: self.prep_time,
+            cook_time: self.cook_time,
+            content: &self.content,
+            image_cid,
+        }
+    }
+}
+
+/// We couldn't read the form, but the browser still has it one step back.
+fn invalid_form_page(error: &anyhow::Error, user_handle: &str) -> Response {
+    let content = maud::html! {
+        h1 { "That didn't save" }
+        p class="error" { (error) }
+        p { "Go back in your browser to fix it. What you wrote should still be there." }
+    };
+    let page = base_layout_with_user("Not saved | AtChef", content, Some(user_handle));
+    (StatusCode::BAD_REQUEST, page).into_response()
 }
 
 async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<RecipeFormData> {
@@ -718,7 +744,7 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
                         
                         // Validate file size
                         if data.len() > MAX_IMAGE_SIZE_BYTES {
-                            return Err(anyhow::anyhow!("Image file too large. Maximum size is {}MB", MAX_IMAGE_SIZE_BYTES / 1024 / 1024));
+                            return Err(anyhow::anyhow!("Image file too large. Maximum size is {}MB", MAX_IMAGE_SIZE_BYTES / 1_000_000));
                         }
                         
                         image = Some((data.to_vec(), content_type));
@@ -764,8 +790,7 @@ pub async fn create_recipe(
         Ok(form) => form,
         Err(e) => {
             tracing::error!("Failed to parse form data: {}", e);
-            let content = recipe_form_page(Some(&format!("Invalid form data: {}", e)));
-            return base_layout_with_user("New Recipe | AtChef", content, Some(&user.handle)).into_response();
+            return invalid_form_page(&e, &user.handle);
         }
     };
 
@@ -782,7 +807,7 @@ pub async fn create_recipe(
         let cook_time = if form.cook_time > 0 { Some(form.cook_time) } else { None };
 
         // Handle image upload if present
-        let image_blob = if let Some((image_data, mime_type)) = form.image {
+        let image_blob = if let Some((image_data, mime_type)) = form.image.clone() {
             tracing::info!("Uploading image blob, size: {} bytes, type: {}", image_data.len(), mime_type);
             match agent.repo().upload_blob(image_data, &mime_type).await {
                 Ok(blob_ref) => {
@@ -821,7 +846,7 @@ pub async fn create_recipe(
             .create_record(&user.did, "eu.atchef.recipe", &record)
             .await?;
 
-        Ok::<_, anyhow::Error>((output, created_at, form.name, record.content, portions as u32, time as u32, record.description, record.prep_time, record.cook_time, image_blob))
+        Ok::<_, anyhow::Error>((output, created_at, form.name.clone(), record.content, portions as u32, time as u32, record.description, record.prep_time, record.cook_time, image_blob))
     }
     .await;
 
@@ -858,7 +883,7 @@ pub async fn create_recipe(
         }
         Err(e) => {
             tracing::error!("Failed to create recipe: {}", e);
-            let content = recipe_form_page(Some(&format!("Failed to create recipe: {}", e)));
+            let content = recipe_form_page(&form.fields(None), Some(&format!("Failed to create recipe: {}", e)));
             base_layout_with_user("New Recipe | AtChef", content, Some(&user.handle)).into_response()
         }
     }
@@ -981,7 +1006,16 @@ pub async fn edit_recipe_form(
     }
     match db::get_recipe(&state.sqlite_pool, &handle, &rkey).await {
         Ok(Some(row)) => {
-            let content = crate::views::edit_recipe_form_page(&handle, &rkey, &row.name, &row.description.unwrap_or_default(), row.portions.into(), row.prep_time.unwrap_or(0) as u64, row.cook_time.unwrap_or(0) as u64, &row.content, None);
+            let fields = RecipeFields {
+                name: &row.name,
+                description: row.description.as_deref().unwrap_or_default(),
+                portions: row.portions.into(),
+                prep_time: row.prep_time.unwrap_or(0).into(),
+                cook_time: row.cook_time.unwrap_or(0).into(),
+                content: &row.content,
+                image_cid: row.image_cid.as_deref(),
+            };
+            let content = edit_recipe_form_page(&handle, &rkey, &fields, None);
             base_layout_with_user("Edit Recipe | AtChef", content, Some(&user.handle)).into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -1004,8 +1038,7 @@ pub async fn update_recipe(
     let form = match parse_recipe_multipart(multipart).await {
         Ok(f) => f,
         Err(e) => {
-            let content = crate::views::edit_recipe_form_page(&handle, &rkey, "", "", 4, 15, 30, "", Some(&format!("Invalid form data: {}", e)));
-            return base_layout_with_user("Edit Recipe | AtChef", content, Some(&user.handle)).into_response();
+            return invalid_form_page(&e, &user.handle);
         }
     };
     let result = async {
@@ -1021,7 +1054,7 @@ pub async fn update_recipe(
         let existing = db::get_recipe(&state.sqlite_pool, &handle, &rkey).await?
             .ok_or_else(|| anyhow::anyhow!("Recipe not found"))?;
 
-        let image_blob = if let Some((image_data, mime_type)) = form.image {
+        let image_blob = if let Some((image_data, mime_type)) = form.image.clone() {
             let blob_ref = agent.repo().upload_blob(image_data, &mime_type).await?;
             Some(blob_ref)
         } else {
@@ -1087,7 +1120,9 @@ pub async fn update_recipe(
         Ok(_) => Redirect::to(&format!("/profile/{}/recipe/{}", handle, rkey)).into_response(),
         Err(e) => {
             tracing::error!("Failed to update recipe: {}", e);
-            let content = crate::views::edit_recipe_form_page(&handle, &rkey, &form.name, &form.description, form.portions, form.prep_time, form.cook_time, &form.content, Some(&format!("Failed to update recipe: {}", e)));
+            let saved = db::get_recipe(&state.sqlite_pool, &handle, &rkey).await.ok().flatten();
+            let image_cid = saved.as_ref().and_then(|r| r.image_cid.as_deref());
+            let content = edit_recipe_form_page(&handle, &rkey, &form.fields(image_cid), Some(&format!("Failed to update recipe: {}", e)));
             base_layout_with_user("Edit Recipe | AtChef", content, Some(&user.handle)).into_response()
         }
     }
