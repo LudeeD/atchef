@@ -11,7 +11,7 @@ use tower_sessions::Session;
 
 use crate::lexicons::eu::atchef::recipe::RecordData;
 use crate::models::recipe::image_ref;
-use crate::models::{Recipe, RecipeDetail, ProfileRecord};
+use crate::models::{RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
 use crate::views::{base_layout, base_layout_with_user, login_page, recipe_form_page, recipe_list, recipe_page};
 use crate::{AppState, db};
@@ -39,15 +39,9 @@ fn convert_blob_ref(blob_ref: &atproto_api::BlobRef) -> anyhow::Result<atrium_ap
 }
 
 pub async fn home(State(state): State<AppState>, session: Session) -> Markup {
-    let db_recipes = db::get_all_recipes(&state.sqlite_pool)
+    let recipes = db::get_all_recipes(&state.sqlite_pool)
         .await
         .unwrap_or_default();
-    
-    let mut recipes = Vec::new();
-    for row in &db_recipes {
-        let author_info = crate::models::AuthorInfo::basic(row.author_handle.clone());
-        recipes.push(Recipe::from_db_row(row, author_info));
-    }
 
     let user = session
         .get::<AuthenticatedUser>(USER_KEY)
@@ -292,13 +286,10 @@ pub async fn public_profile(
         let list: ListRecordsResponse = response.json().await?;
         let recipes = list.records.into_iter().map(|r| {
             let rkey = r.uri.split('/').last().unwrap_or("").to_string();
-            let author_info = crate::models::AuthorInfo::basic(handle.clone());
             crate::models::Recipe {
                 id: rkey,
                 name: r.value.name,
-                author: author_info,
                 time_ago: time_ago(&r.value.created_at),
-                comment_count: 0,
             }
         }).collect::<Vec<_>>();
         let is_member = db::is_atchef_member(&state.sqlite_pool, &did).await.unwrap_or(false);

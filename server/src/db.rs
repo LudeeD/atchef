@@ -276,46 +276,27 @@ pub async fn get_recipe(pool: &SqlitePool, author_handle: &str, rkey: &str) -> a
     }))
 }
 
+#[derive(sqlx::FromRow)]
+pub struct RecipeRow {
+    pub rkey: String,
+    pub author_handle: String,
+    pub name: String,
+    /// Total minutes, 0 if unknown
+    pub time: i64,
+    pub content: String,
+}
+
 pub async fn get_all_recipes(pool: &SqlitePool) -> anyhow::Result<Vec<RecipeRow>> {
-    let rows = sqlx::query_as::<_, SqliteRecipeRow>(
+    let rows = sqlx::query_as(
         r#"
-        SELECT rkey, author_handle, name, created_at
+        SELECT rkey, author_handle, name, COALESCE(time, 0) AS time, COALESCE(content, '') AS content
         FROM recipes
         ORDER BY created_at DESC
         "#,
     )
     .fetch_all(pool)
     .await?;
-
-    Ok(rows.into_iter().map(RecipeRow::from).collect())
-}
-
-#[derive(sqlx::FromRow)]
-struct SqliteRecipeRow {
-    rkey: String,
-    author_handle: String,
-    name: String,
-    created_at: String,
-}
-
-pub struct RecipeRow {
-    pub rkey: String,
-    pub author_handle: String,
-    pub name: String,
-    pub created_at: DateTime<Utc>,
-}
-
-impl From<SqliteRecipeRow> for RecipeRow {
-    fn from(row: SqliteRecipeRow) -> Self {
-        RecipeRow {
-            rkey: row.rkey,
-            author_handle: row.author_handle,
-            name: row.name,
-            created_at: DateTime::parse_from_rfc3339(&row.created_at)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now()),
-        }
-    }
+    Ok(rows)
 }
 
 pub async fn upsert_user(pool: &SqlitePool, did: &str, handle: &str) -> anyhow::Result<()> {

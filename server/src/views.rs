@@ -1,4 +1,4 @@
-use crate::db::UserRow;
+use crate::db::{RecipeRow, UserRow};
 use crate::models::{AuthorInfo, Comment, Recipe, RecipeDetail};
 use maud::{html, Markup, PreEscaped};
 
@@ -108,6 +108,77 @@ header {
 }
 .logo:hover { 
   text-decoration: none; 
+}
+
+/* Home page */
+.welcome-card.home {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 36px;
+}
+.home-actions {
+  display: flex;
+  gap: 10px;
+}
+.home-btn {
+  padding: 6px 12px;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+  border: 1px solid var(--color-accent);
+  border-radius: 4px;
+  font-size: 16px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.home-btn:hover {
+  background: var(--color-accent-hover);
+  text-decoration: none;
+}
+.home-btn.secondary {
+  background: var(--color-background);
+  color: var(--color-text-primary);
+  border-color: var(--color-border);
+}
+.home-btn.secondary:hover {
+  background: var(--color-surface-alt);
+}
+.recipe-row {
+  position: relative;
+  margin-bottom: 40px;
+}
+.recipe-row-title {
+  font-family: var(--font-title);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.1;
+  color: var(--color-text-primary);
+}
+/* The whole block opens the recipe, except the author link */
+.recipe-row-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.recipe-excerpt {
+  margin: 8px 0;
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.recipe-row-meta {
+  font-size: 15px;
+  color: var(--color-text-meta);
+}
+.recipe-row-meta a {
+  position: relative;
+  z-index: 1;
+  color: inherit;
 }
 
 .recipe-item { 
@@ -264,7 +335,8 @@ li {
   color: var(--color-accent);
 }
 #recipe-content .ingredient,
-#recipe-content .equipment {
+#recipe-content .equipment,
+.recipe-excerpt span {
   font-size: inherit;
   padding: 1px 5px;
   border-radius: 4px;
@@ -582,20 +654,6 @@ dd {
 .timer.timer-done { background: #d4edda; color: #155724; outline: none; }
 
 
-/* Create Recipe Button */
-.create-recipe-btn { 
-  padding: 6px 12px; 
-  background: var(--color-accent); 
-  color: var(--color-accent-text); 
-  border-radius: 4px; 
-  text-decoration: none; 
-  font-size: 14px; 
-}
-.create-recipe-btn:hover { 
-  background: var(--color-accent-hover); 
-  text-decoration: none; 
-}
-
 /* Tab-based recipe editor */
 .editor-tabs {
   display: flex;
@@ -814,7 +872,7 @@ pub fn base_layout_with_user_and_class(
                         @if let Some(handle) = user_handle {
                             a href="/profile" { (handle) }
                         } @else {
-                            a href="/login" { "login" }
+                            a href="/login" { "Log in" }
                         }
                     }
                 }
@@ -824,65 +882,116 @@ pub fn base_layout_with_user_and_class(
     }
 }
 
-pub fn recipe_list(recipes: &[Recipe], user: Option<&crate::oauth::AuthenticatedUser>) -> Markup {
+pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::AuthenticatedUser>) -> Markup {
+    let name = user.map(|u| {
+        u.profile.as_ref().and_then(|p| p.display_name.as_deref()).unwrap_or(&u.handle)
+    });
     html! {
-        @if let Some(u) = user {
-            div class="welcome-card" {
-                div style="display: flex; justify-content: space-between; align-items: center;" {
-                    div {
-                        "Hi, "
-                        strong {
-                            @if let Some(profile) = &u.profile {
-                                @if let Some(name) = &profile.display_name {
-                                    (name)
-                                } @else {
-                                    "friend"
-                                }
-                            } @else {
-                                "friend"
-                            }
-                        }
-                        ". Ready to cook?"
-                    }
-                    div style="display: flex; gap: 10px;" {
-                        a href="/recipe/new" class="create-recipe-btn" { "+ New Recipe" }
-                        button id="random-recipe-btn" class="create-recipe-btn" style="background:var(--color-surface);color:var(--color-text-primary);border:1px solid var(--color-border-subtle);cursor:pointer;" { "Random Recipe" }
-                    }
-                }
+        div class="welcome-card home" {
+            @if let Some(name) = name {
+                div { "Hi, " strong { (name) } ". Ready to cook?" }
+            } @else {
+                div { "Create and share your recipes." }
             }
-        } @else {
-            div class="welcome-card" style="display: flex; justify-content: space-between; align-items: center;" {
-                div {
-                    a href="/login" { "Log in" } " to create and share recipes!"
+            div class="home-actions" {
+                @if user.is_some() {
+                    a href="/recipe/new" class="home-btn" { "+ New Recipe" }
+                } @else {
+                    a href="/login" class="home-btn" { "Log in" }
                 }
-                a href="/login" class="create-recipe-btn" {
-                    "Log in"
+                @if recipes.len() > 1 {
+                    button type="button" id="random-recipe" class="home-btn secondary" { "Random Recipe" }
                 }
             }
         }
 
+        @if recipes.is_empty() {
+            p { "No recipes yet." }
+        }
         @for recipe in recipes {
-            div class="recipe-item" {
-                div class="recipe-title" {
-                    a href=(format!("/profile/{}/recipe/{}", recipe.author.handle, recipe.id)) { (&recipe.name) }
-                }
-                div class="recipe-meta" {
-                    "by " (render_author_link(&recipe.author)) " · " (&recipe.time_ago)
+            div class="recipe-row" {
+                a class="recipe-row-title" href=(format!("/profile/{}/recipe/{}", recipe.author_handle, recipe.rkey)) { (&recipe.name) }
+                p class="recipe-excerpt" { (recipe_excerpt(&recipe.content)) }
+                div class="recipe-row-meta" {
+                    @if recipe.time > 0 { (format_minutes(recipe.time)) " · " }
+                    a href=(format!("/profile/{}", recipe.author_handle)) { (&recipe.author_handle) }
                 }
             }
         }
 
         script { (PreEscaped(r#"
-var btn = document.getElementById('random-recipe-btn');
-if (btn) {
-  btn.addEventListener('click', function() {
-    var links = Array.from(document.querySelectorAll('.recipe-item .recipe-title a'));
-    if (links.length === 0) return;
-    var pick = links[Math.floor(Math.random() * links.length)];
-    window.location.href = pick.href;
+var random = document.getElementById('random-recipe');
+if (random) {
+  random.addEventListener('click', function() {
+    var links = document.querySelectorAll('.recipe-row-title');
+    location.href = links[Math.floor(Math.random() * links.length)].href;
   });
 }
         "#)) }
+    }
+}
+
+/// The opening of a recipe, highlighted like the recipe page but without amounts.
+/// CSS cuts it to three lines; the limit only keeps the page small.
+fn recipe_excerpt(content: &str) -> Markup {
+    use cooklang::model::{Content, Item};
+    const MAX_CHARS: usize = 300;
+
+    let Ok((recipe, _)) = cooklang::parse(content).into_result() else {
+        return html! { (content.chars().take(MAX_CHARS).collect::<String>()) };
+    };
+
+    let mut html = String::new();
+    let mut length = 0;
+    let mut add = |class: &str, text: &str| {
+        length += text.chars().count();
+        if class.is_empty() {
+            html.push_str(&html_escape(text));
+        } else {
+            html.push_str(&format!("<span class=\"{class}\">{}</span>", html_escape(text)));
+        }
+        length
+    };
+
+    let steps = recipe.sections.iter().flat_map(|s| &s.content).filter_map(|c| match c {
+        Content::Step(step) => Some(step),
+        Content::Text(_) => None,
+    });
+    for step in steps {
+        // Skip lines like "Start by making the dahl"
+        if step.items.iter().all(|item| matches!(item, Item::Text { .. })) {
+            continue;
+        }
+        for item in &step.items {
+            match item {
+                Item::Text { value } => add("", value),
+                Item::Ingredient { index } => {
+                    let ing = &recipe.ingredients[*index];
+                    add("ingredient", ing.alias.as_deref().unwrap_or(&ing.name))
+                }
+                Item::Cookware { index } => {
+                    let cw = &recipe.cookware[*index];
+                    add("equipment", cw.alias.as_deref().unwrap_or(&cw.name))
+                }
+                Item::Timer { index } => match &recipe.timers[*index].quantity {
+                    Some(qty) => add("timer", &qty.to_string()),
+                    None => add("", recipe.timers[*index].name.as_deref().unwrap_or_default()),
+                },
+                Item::InlineQuantity { index } => add("", &recipe.inline_quantities[*index].to_string()),
+            };
+        }
+        if add("", " ") > MAX_CHARS {
+            break;
+        }
+    }
+    PreEscaped(html)
+}
+
+fn format_minutes(minutes: i64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 
@@ -1915,6 +2024,22 @@ mod tests {
         assert_eq!(html.0.matches("<button").count(), 1);
         assert!(html.0.contains("2 days"));
         assert!(!html.0.contains("<b>"));
+    }
+
+    #[test]
+    fn excerpt_starts_with_the_first_real_step() {
+        let html = recipe_excerpt("Start here.\n\nHeat @oil{1%tbsp} <b> in a #pan{} for ~{3%min}.").0;
+        assert!(html.starts_with(r#"Heat <span class="ingredient">oil</span> &lt;b&gt; in a"#), "{html}");
+        assert!(html.contains(r#"<span class="equipment">pan</span>"#));
+        assert!(html.contains(r#"<span class="timer">3 min</span>"#));
+        assert!(!html.contains("tbsp"));
+    }
+
+    #[test]
+    fn formats_total_time() {
+        assert_eq!(format_minutes(45), "45 min");
+        assert_eq!(format_minutes(120), "2 h");
+        assert_eq!(format_minutes(95), "1 h 35 min");
     }
 
     #[test]
