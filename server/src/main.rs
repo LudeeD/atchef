@@ -5,7 +5,7 @@ use axum::{
 };
 use sqlx::SqlitePool;
 use std::sync::Arc;
-use tower_sessions::SessionManagerLayer;
+use tower_sessions::{Expiry, SessionManagerLayer, cookie::time::Duration as CookieDuration};
 use tower_sessions_sqlx_store::SqliteStore;
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -25,7 +25,8 @@ mod views;
 pub struct AppState {
     pub http_client: reqwest::Client,
     pub base_url: String,
-    pub client_id: String,
+    pub oauth: oauth::OAuthClient,
+    pub refresh_locks: oauth::RefreshLocks,
     pub sqlite_pool: SqlitePool,
     pub blob_cache: Arc<blob_cache::BlobCacheService>,
     pub admin_token: Option<String>,
@@ -62,16 +63,20 @@ async fn main() {
         .context("failed to initialize recipe database")
         .unwrap();
     let session_layer = SessionManagerLayer::new(session_store)
-        .with_same_site(tower_sessions::cookie::SameSite::Lax);
+        .with_same_site(tower_sessions::cookie::SameSite::Lax)
+        // Matches the maximum refresh token lifetime for confidential clients
+        .with_expiry(Expiry::OnInactivity(CookieDuration::days(180)));
 
     let base_url =
         std::env::var("BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".to_string());
     let secure_cookies = base_url.starts_with("https://");
     let is_loopback = base_url.starts_with("http://localhost") || base_url.starts_with("http://127.0.0.1");
+    let redirect_uri = format!("{}/oauth/callback", base_url);
     let client_id = if is_loopback {
         format!(
-            "http://localhost?redirect_uri={}&scope=atproto%20repo%3Aeu.atchef.recipe%20blob%3Faccept%3Dimage%2F*",
-            urlencoding::encode(&format!("{}/oauth/callback", base_url)),
+            "http://localhost?redirect_uri={}&scope={}",
+            urlencoding::encode(&redirect_uri),
+            urlencoding::encode(oauth::client::SCOPE),
         )
     } else {
         format!("{}/client-metadata.json", base_url)
@@ -81,6 +86,26 @@ async fn main() {
     info!("Secure cookies: {}", secure_cookies);
 
     let session_layer = session_layer.with_secure(secure_cookies);
+
+    // Authorization servers only accept public clients on localhost
+    let client_key = if is_loopback {
+        None
+    } else {
+        let pem = db::get_or_create_client_key(&sqlite_pool)
+            .await
+            .context("failed to load OAuth client key")
+            .unwrap();
+        Some(oauth::ClientKey::from_pem(pem).unwrap())
+    };
+
+    // Most URLs we fetch come from user-controlled identity documents
+    let http_client = reqwest::Client::builder()
+        .https_only(true)
+        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .context("failed to build HTTP client")
+        .unwrap();
 
     // Initialize blob cache service
     let cache_size_mb = std::env::var("BLOB_CACHE_SIZE_MB")
@@ -98,9 +123,15 @@ async fn main() {
     }
 
     let state = AppState {
-        http_client: reqwest::Client::new(),
+        oauth: oauth::OAuthClient {
+            http: http_client.clone(),
+            client_id,
+            redirect_uri,
+            key: client_key,
+        },
+        refresh_locks: Default::default(),
+        http_client,
         base_url,
-        client_id,
         sqlite_pool,
         blob_cache,
         admin_token,

@@ -8,11 +8,10 @@ use axum::{
 use maud::Markup;
 use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
-use jsonwebtoken::jwk::Jwk;
 
 use crate::lexicons::eu::atchef::recipe::RecordData;
 use crate::models::{Recipe, RecipeDetail, ProfileRecord};
-use crate::oauth::{discovery, dpop, pkce, AuthenticatedUser, DpopSession, PendingAuth};
+use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
 use crate::views::{base_layout, base_layout_with_user, login_page, recipe_form_page, recipe_list, recipe_page};
 use crate::{AppState, db};
 
@@ -36,168 +35,6 @@ fn convert_blob_ref(blob_ref: &atproto_api::BlobRef) -> anyhow::Result<atrium_ap
         mime_type: blob_ref.mime_type.clone(),
         size: blob_ref.size as usize,
     })))
-}
-
-async fn refresh_access_token(
-    client: &reqwest::Client,
-    token_endpoint: &str,
-    dpop_private_key_pem: &str,
-    dpop_public_jwk: &Jwk,
-    client_id: &str,
-    refresh_token: &str,
-) -> anyhow::Result<TokenResponse> {
-    // First attempt without nonce
-    let dpop_proof = dpop::create_proof(
-        dpop_private_key_pem,
-        dpop_public_jwk,
-        "POST",
-        token_endpoint,
-        None,
-        None,
-    )?;
-
-    let response = client
-        .post(token_endpoint)
-        .header("DPoP", &dpop_proof)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", client_id),
-        ])
-        .send()
-        .await?;
-
-    // Check if server requires a nonce
-    if response.status() == 400 {
-        if let Some(nonce) = response.headers().get("dpop-nonce") {
-            let nonce_str = nonce.to_str().unwrap_or_default();
-            tracing::debug!("Retrying token refresh with DPoP nonce: {}", nonce_str);
-
-            // Retry with nonce
-            let dpop_proof_with_nonce = dpop::create_proof(
-                dpop_private_key_pem,
-                dpop_public_jwk,
-                "POST",
-                token_endpoint,
-                Some(nonce_str),
-                None,
-            )?;
-
-            let retry_response = client
-                .post(token_endpoint)
-                .header("DPoP", &dpop_proof_with_nonce)
-                .form(&[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token),
-                    ("client_id", client_id),
-                ])
-                .send()
-                .await?;
-
-            if !retry_response.status().is_success() {
-                let status = retry_response.status();
-                let body = retry_response.text().await.unwrap_or_default();
-                return Err(anyhow::anyhow!("token refresh failed: {} - {}", status, body));
-            }
-
-            return retry_response.json().await.map_err(Into::into);
-        }
-
-        let body = response.text().await.unwrap_or_default();
-        return Err(anyhow::anyhow!("token refresh failed: 400 - {}", body));
-    }
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(anyhow::anyhow!("token refresh failed: {} - {}", status, body));
-    }
-
-    response.json().await.map_err(Into::into)
-}
-
-async fn exchange_token(
-    client: &reqwest::Client,
-    token_endpoint: &str,
-    dpop_private_key_pem: &str,
-    dpop_public_jwk: &Jwk,
-    client_id: &str,
-    code: &str,
-    redirect_uri: &str,
-    code_verifier: &str,
-) -> anyhow::Result<TokenResponse> {
-    // First attempt without nonce
-    let dpop_proof = dpop::create_proof(
-        dpop_private_key_pem,
-        dpop_public_jwk,
-        "POST",
-        token_endpoint,
-        None,
-        None,
-    )?;
-
-    let response = client
-        .post(token_endpoint)
-        .header("DPoP", &dpop_proof)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", client_id),
-            ("code_verifier", code_verifier),
-        ])
-        .send()
-        .await?;
-
-    // Check if server requires a nonce
-    if response.status() == 400 {
-        if let Some(nonce) = response.headers().get("dpop-nonce") {
-            let nonce_str = nonce.to_str().unwrap_or_default();
-            tracing::debug!("Retrying token exchange with DPoP nonce: {}", nonce_str);
-
-            // Retry with nonce
-            let dpop_proof_with_nonce = dpop::create_proof(
-                dpop_private_key_pem,
-                dpop_public_jwk,
-                "POST",
-                token_endpoint,
-                Some(nonce_str),
-                None,
-            )?;
-
-            let retry_response = client
-                .post(token_endpoint)
-                .header("DPoP", &dpop_proof_with_nonce)
-                .form(&[
-                    ("grant_type", "authorization_code"),
-                    ("code", code),
-                    ("redirect_uri", redirect_uri),
-                    ("client_id", client_id),
-                    ("code_verifier", code_verifier),
-                ])
-                .send()
-                .await?;
-
-            if !retry_response.status().is_success() {
-                let status = retry_response.status();
-                let body = retry_response.text().await.unwrap_or_default();
-                return Err(anyhow::anyhow!("token exchange failed: {} - {}", status, body));
-            }
-
-            return retry_response.json().await.map_err(Into::into);
-        }
-
-        let body = response.text().await.unwrap_or_default();
-        return Err(anyhow::anyhow!("token exchange failed: 400 - {}", body));
-    }
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(anyhow::anyhow!("token exchange failed: {} - {}", status, body));
-    }
-
-    response.json().await.map_err(Into::into)
 }
 
 pub async fn home(State(state): State<AppState>, session: Session) -> Markup {
@@ -533,25 +370,31 @@ pub async fn login_start(
     session: Session,
     Form(form): Form<LoginForm>,
 ) -> Response {
-    let handle = form.handle.trim().to_lowercase();
+    let handle = form.handle.trim().trim_start_matches('@').to_lowercase();
 
     let result = async {
-        let did = discovery::resolve_handle(&state.http_client, &handle).await?;
-        let pds_url = discovery::get_pds_url(&state.http_client, &did).await?;
+        let discovery::Identity { did, pds_url } =
+            discovery::resolve_identity(&state.http_client, &handle).await?;
         let as_metadata = discovery::get_auth_server_metadata(&state.http_client, &pds_url).await?;
 
         let pkce = pkce::generate();
         let dpop_keypair = dpop::generate_keypair()?;
         let oauth_state = uuid::Uuid::new_v4().to_string();
 
+        let request_uri = state
+            .oauth
+            .push_authorization_request(&as_metadata, &dpop_keypair, &oauth_state, &pkce.challenge, &handle)
+            .await?;
+
         let pending = PendingAuth {
-            state: oauth_state.clone(),
+            state: oauth_state,
             code_verifier: pkce.verifier,
             dpop_private_key_pem: dpop_keypair.private_key_pem,
             dpop_public_jwk: dpop_keypair.public_jwk,
             authorization_server: as_metadata.issuer.clone(),
             token_endpoint: as_metadata.token_endpoint.clone(),
-            pds_url: pds_url.clone(),
+            pds_url,
+            did,
             handle: handle.clone(),
             created_at: chrono::Utc::now(),
         };
@@ -561,41 +404,11 @@ pub async fn login_start(
             .await
             .map_err(|e| anyhow::anyhow!("session error: {}", e))?;
 
-        let par_endpoint = as_metadata.pushed_authorization_request_endpoint
-            .ok_or_else(|| anyhow::anyhow!("authorization server does not support PAR"))?;
-
-        let redirect_uri = format!("{}/oauth/callback", state.base_url);
-
-        let par_response = state.http_client
-            .post(&par_endpoint)
-            .form(&[
-                ("response_type", "code"),
-                ("client_id", state.client_id.as_str()),
-                ("redirect_uri", redirect_uri.as_str()),
-                ("state", oauth_state.as_str()),
-                ("code_challenge", pkce.challenge.as_str()),
-                ("code_challenge_method", "S256"),
-                ("scope", "atproto repo:eu.atchef.recipe blob?accept=image/*"),
-                ("login_hint", handle.as_str()),
-            ])
-            .send()
-            .await?;
-
-        if !par_response.status().is_success() {
-            let status = par_response.status();
-            let body = par_response.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!("PAR request failed: {} - {}", status, body));
-        }
-
-        #[derive(Deserialize)]
-        struct PARResponse { request_uri: String }
-        let par_data: PARResponse = par_response.json().await?;
-
         let auth_url = format!(
             "{}?client_id={}&request_uri={}",
             as_metadata.authorization_endpoint,
-            urlencoding::encode(&state.client_id),
-            urlencoding::encode(&par_data.request_uri),
+            urlencoding::encode(&state.oauth.client_id),
+            urlencoding::encode(&request_uri),
         );
 
         Ok::<_, anyhow::Error>(auth_url)
@@ -616,6 +429,7 @@ pub async fn login_start(
 pub struct CallbackParams {
     code: Option<String>,
     state: Option<String>,
+    iss: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
 }
@@ -649,26 +463,18 @@ pub async fn oauth_callback(
         if params.state.as_deref() != Some(&pending.state) {
             return Err(anyhow::anyhow!("state mismatch"));
         }
+        // RFC 9207: the response must come from the server we sent the user to
+        if params.iss.as_deref() != Some(&pending.authorization_server) {
+            return Err(anyhow::anyhow!("issuer mismatch"));
+        }
+        session.remove::<PendingAuth>(PENDING_AUTH_KEY).await.ok();
 
-        let redirect_uri = format!("{}/oauth/callback", state.base_url);
-
-        // Token exchange with DPoP nonce handling
-        let tokens = exchange_token(
-            &state.http_client,
-            &pending.token_endpoint,
-            &pending.dpop_private_key_pem,
-            &pending.dpop_public_jwk,
-            &state.client_id,
-            &code,
-            &redirect_uri,
-            &pending.code_verifier,
-        )
-        .await?;
+        let tokens = state.oauth.exchange_code(&pending, &code).await?;
 
         // Fetch the user's profile record
         let dpop_session = DpopSession::new(
             &tokens.sub,
-            &pending.authorization_server,
+            &pending.pds_url,
             &tokens.access_token,
             &pending.dpop_private_key_pem,
             pending.dpop_public_jwk.clone(),
@@ -698,7 +504,11 @@ pub async fn oauth_callback(
             tracing::error!("Failed to track user: {}", e);
         }
 
-        session.remove::<PendingAuth>(PENDING_AUTH_KEY).await.ok();
+        // New session ID on login, to prevent session fixation
+        session
+            .cycle_id()
+            .await
+            .map_err(|e| anyhow::anyhow!("session error: {}", e))?;
         session
             .insert(USER_KEY, user)
             .await
@@ -718,16 +528,18 @@ pub async fn oauth_callback(
     }
 }
 
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_in: u64,
-    sub: String,
-}
-
-pub async fn logout(session: Session) -> Redirect {
-    session.remove::<AuthenticatedUser>(USER_KEY).await.ok();
+pub async fn logout(State(state): State<AppState>, session: Session) -> Redirect {
+    if let Ok(Some(user)) = session.remove::<AuthenticatedUser>(USER_KEY).await {
+        // Best effort: the local session is gone either way
+        let result = async {
+            let metadata = discovery::get_auth_server_metadata(&state.http_client, &user.pds_url).await?;
+            state.oauth.revoke(&metadata, &user).await
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!("Failed to revoke tokens on logout: {}", e);
+        }
+    }
     Redirect::to("/")
 }
 
@@ -741,20 +553,27 @@ pub struct ClientMetadata {
     response_types: Vec<String>,
     scope: String,
     token_endpoint_auth_method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_endpoint_auth_signing_alg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jwks: Option<jsonwebtoken::jwk::JwkSet>,
     application_type: String,
     dpop_bound_access_tokens: bool,
 }
 
 pub async fn client_metadata(State(state): State<AppState>) -> Json<ClientMetadata> {
+    let key = state.oauth.key.as_ref();
     Json(ClientMetadata {
-        client_id: state.client_id.clone(),
+        client_id: state.oauth.client_id.clone(),
         client_name: "AtChef".to_string(),
         client_uri: state.base_url.clone(),
-        redirect_uris: vec![format!("{}/oauth/callback", state.base_url)],
+        redirect_uris: vec![state.oauth.redirect_uri.clone()],
         grant_types: vec!["authorization_code".to_string(), "refresh_token".to_string()],
         response_types: vec!["code".to_string()],
-        scope: "atproto repo:eu.atchef.recipe blob?accept=image/*".to_string(),
-        token_endpoint_auth_method: "none".to_string(),
+        scope: SCOPE.to_string(),
+        token_endpoint_auth_method: if key.is_some() { "private_key_jwt" } else { "none" }.to_string(),
+        token_endpoint_auth_signing_alg: key.map(|_| "ES256".to_string()),
+        jwks: key.map(|k| jsonwebtoken::jwk::JwkSet { keys: vec![k.public_jwk.clone()] }),
         application_type: "web".to_string(),
         dpop_bound_access_tokens: true,
     })
@@ -966,46 +785,7 @@ pub async fn create_recipe(
     };
 
     let result = async {
-        // Check if token is expired and refresh if needed
-        let now = chrono::Utc::now();
-        if now >= user.expires_at {
-            tracing::info!("Access token expired, attempting refresh");
-            if let Some(refresh_token) = &user.refresh_token {
-                let metadata = discovery::get_auth_server_metadata(&state.http_client, &user.pds_url).await
-                    .map_err(|e| anyhow::anyhow!("Failed to fetch OAuth metadata: {}", e))?;
-                
-                let tokens = refresh_access_token(
-                    &state.http_client,
-                    &metadata.token_endpoint,
-                    &user.dpop_private_key_pem,
-                    &user.dpop_public_jwk,
-                    &state.client_id,
-                    refresh_token,
-                ).await?;
-
-                // Update user with new tokens
-                user.access_token = tokens.access_token;
-                user.refresh_token = tokens.refresh_token.or(user.refresh_token.clone());
-                user.expires_at = chrono::Utc::now() + chrono::Duration::seconds(tokens.expires_in as i64);
-                
-                // Update session with refreshed tokens
-                session.insert(USER_KEY, &user).await
-                    .map_err(|e| anyhow::anyhow!("Failed to update session: {}", e))?;
-                
-                tracing::info!("Token refreshed successfully");
-            } else {
-                return Err(anyhow::anyhow!("Token expired and no refresh token available"));
-            }
-        }
-
-        let dpop_session = DpopSession::new(
-            &user.did,
-            &user.pds_url,
-            &user.access_token,
-            &user.dpop_private_key_pem,
-            user.dpop_public_jwk.clone(),
-        );
-        let agent = Agent::with_http_client(dpop_session, state.http_client.clone());
+        let agent = refresh_and_build_agent(&mut user, &state, &session).await?;
 
         let created_at = atrium_api::types::string::Datetime::now();
         // Already have form.name available, no need for separate variable
@@ -1099,30 +879,70 @@ pub async fn create_recipe(
     }
 }
 
+fn needs_refresh(user: &AuthenticatedUser) -> bool {
+    chrono::Utc::now() + chrono::Duration::seconds(30) >= user.expires_at
+}
+
+async fn refresh_session(
+    user: &mut AuthenticatedUser,
+    state: &AppState,
+    session: &Session,
+) -> anyhow::Result<()> {
+    let refresh_token = user
+        .refresh_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("your session has expired, please sign in again"))?;
+    let metadata = discovery::get_auth_server_metadata(&state.http_client, &user.pds_url).await?;
+
+    let tokens = match state.oauth.refresh(&metadata, user, &refresh_token).await {
+        Ok(tokens) => tokens,
+        Err(e) => {
+            // These mean the session is dead; anything else may be temporary
+            if e.downcast_ref::<OAuthError>()
+                .is_some_and(|e| matches!(e.error.as_str(), "invalid_grant" | "invalid_client"))
+            {
+                tracing::info!("Refresh rejected for {}: {}", user.did, e);
+                session.remove::<AuthenticatedUser>(USER_KEY).await?;
+                session.save().await?;
+                return Err(anyhow::anyhow!("your session has expired, please sign in again"));
+            }
+            return Err(e);
+        }
+    };
+
+    user.access_token = tokens.access_token;
+    user.refresh_token = tokens.refresh_token.or(Some(refresh_token));
+    user.expires_at = chrono::Utc::now() + chrono::Duration::seconds(tokens.expires_in as i64);
+    session.insert(USER_KEY, &*user).await?;
+    // Save now, before releasing the lock, rather than at the end of the request
+    session.save().await?;
+    Ok(())
+}
+
 async fn refresh_and_build_agent(
     user: &mut AuthenticatedUser,
     state: &AppState,
     session: &Session,
 ) -> anyhow::Result<Agent<DpopSession>> {
-    let now = chrono::Utc::now();
-    if now >= user.expires_at {
-        if let Some(refresh_token) = user.refresh_token.clone() {
-            let metadata = discovery::get_auth_server_metadata(&state.http_client, &user.pds_url).await?;
-            let tokens = refresh_access_token(
-                &state.http_client,
-                &metadata.token_endpoint,
-                &user.dpop_private_key_pem,
-                &user.dpop_public_jwk,
-                &state.client_id,
-                &refresh_token,
-            ).await?;
-            user.access_token = tokens.access_token;
-            user.refresh_token = tokens.refresh_token.or(Some(refresh_token));
-            user.expires_at = chrono::Utc::now() + chrono::Duration::seconds(tokens.expires_in as i64);
-            session.insert(USER_KEY, &*user).await
-                .map_err(|e| anyhow::anyhow!("Failed to update session: {}", e))?;
-        } else {
-            return Err(anyhow::anyhow!("Token expired and no refresh token available"));
+    if needs_refresh(user) {
+        let lock = state
+            .refresh_locks
+            .lock()
+            .unwrap()
+            .entry(user.did.clone())
+            .or_default()
+            .clone();
+        let _guard = lock.lock().await;
+
+        // Another request may have refreshed while we waited for the lock
+        session.load().await?;
+        *user = session
+            .get::<AuthenticatedUser>(USER_KEY)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("you have been signed out, please sign in again"))?;
+
+        if needs_refresh(user) {
+            refresh_session(user, state, session).await?;
         }
     }
     let dpop_session = DpopSession::new(

@@ -47,15 +47,6 @@ impl Session for DpopSession {
         url: &str,
         nonce: Option<&str>,
     ) -> Result<Vec<(String, String)>, AtprotoError> {
-        tracing::debug!(
-            "Generating auth headers: method={}, url={}, pds_url={}, token_prefix={}, nonce={:?}",
-            method,
-            url,
-            self.pds_url,
-            &self.access_token[..self.access_token.len().min(20)],
-            nonce
-        );
-
         let dpop_proof = dpop::create_proof(
             &self.dpop_private_key_pem,
             &self.dpop_public_jwk,
@@ -65,8 +56,6 @@ impl Session for DpopSession {
             Some(&self.access_token),
         )
         .map_err(|e| AtprotoError::Session(e.to_string()))?;
-
-        tracing::debug!("Auth headers generated successfully");
 
         Ok(vec![
             ("Authorization".to_string(), format!("DPoP {}", self.access_token)),

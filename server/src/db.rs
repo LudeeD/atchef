@@ -56,6 +56,18 @@ pub async fn init_db(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
+    // Single row: the key AtChef authenticates itself with to OAuth servers
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS oauth_client_key (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            private_key_pem TEXT NOT NULL
+        )
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
     // Create blob cache table
     sqlx::query(
         r#"
@@ -107,6 +119,19 @@ pub async fn init_db(pool: &SqlitePool) -> anyhow::Result<()> {
         .await?;
 
     Ok(())
+}
+
+/// Load the OAuth client key, creating it on first run. User sessions are bound
+/// to this key, so replacing it signs everyone out.
+pub async fn get_or_create_client_key(pool: &SqlitePool) -> anyhow::Result<String> {
+    let new_key = crate::oauth::dpop::generate_keypair()?.private_key_pem;
+    sqlx::query("INSERT OR IGNORE INTO oauth_client_key (id, private_key_pem) VALUES (1, ?)")
+        .bind(new_key)
+        .execute(pool)
+        .await?;
+    Ok(sqlx::query_scalar("SELECT private_key_pem FROM oauth_client_key WHERE id = 1")
+        .fetch_one(pool)
+        .await?)
 }
 
 pub async fn get_cursor(pool: &SqlitePool) -> anyhow::Result<Option<i64>> {

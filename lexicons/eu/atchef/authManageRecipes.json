@@ -1,0 +1,18 @@
+{
+  "lexicon": 1,
+  "id": "eu.atchef.authManageRecipes",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Manage your recipes",
+      "detail": "Publish, edit and delete your AtChef recipes",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": ["eu.atchef.recipe"]
+        }
+      ]
+    }
+  }
+}

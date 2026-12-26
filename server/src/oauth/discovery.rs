@@ -6,13 +6,12 @@ pub struct AuthServerMetadata {
     pub issuer: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
-    #[allow(dead_code)]
-    pub pushed_authorization_request_endpoint: Option<String>,
+    pub pushed_authorization_request_endpoint: String,
+    pub revocation_endpoint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct DidDocument {
-    #[allow(dead_code)]
     id: String,
     service: Option<Vec<DidService>>,
     #[serde(rename = "alsoKnownAs")]
@@ -32,6 +31,54 @@ struct DidService {
 #[derive(Debug, Deserialize)]
 struct ResolveHandleResponse {
     did: String,
+}
+
+/// An account whose handle and DID have been verified against each other.
+pub struct Identity {
+    pub did: String,
+    pub pds_url: String,
+}
+
+/// Resolve a handle for login. The DID document must claim the handle back,
+/// otherwise anyone could point their domain at someone else's account.
+pub async fn resolve_identity(client: &reqwest::Client, handle: &str) -> Result<Identity> {
+    if !is_valid_handle(handle) {
+        return Err(anyhow!("that is not a valid handle"));
+    }
+    let did = resolve_handle(client, handle).await?;
+    let doc = fetch_did_document(client, &did).await?;
+    if doc.id != did {
+        return Err(anyhow!("DID document does not match the account"));
+    }
+    if !claims_handle(&doc, handle) {
+        return Err(anyhow!("the account does not claim the handle {}", handle));
+    }
+    let pds_url = pds_from_document(doc)?;
+    Ok(Identity { did, pds_url })
+}
+
+/// Handles are plain domain names. This also stops login input from smuggling
+/// ports, paths or IP addresses into the URLs we fetch.
+fn is_valid_handle(handle: &str) -> bool {
+    let labels: Vec<&str> = handle.split('.').collect();
+    handle.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|label| {
+            (1..=63).contains(&label.len())
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+        && labels.last().is_some_and(|tld| tld.starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+fn claims_handle(doc: &DidDocument, handle: &str) -> bool {
+    // Only the first at:// entry counts as the account's handle
+    doc.also_known_as
+        .iter()
+        .flatten()
+        .find_map(|uri| uri.strip_prefix("at://"))
+        .is_some_and(|claimed| claimed.eq_ignore_ascii_case(handle))
 }
 
 /// Resolve a handle to a DID
@@ -81,8 +128,10 @@ pub async fn resolve_did_to_handle(client: &reqwest::Client, did: &str) -> Resul
 
 /// Get the PDS URL from a DID document
 pub async fn get_pds_url(client: &reqwest::Client, did: &str) -> Result<String> {
-    let doc = fetch_did_document(client, did).await?;
+    pds_from_document(fetch_did_document(client, did).await?)
+}
 
+fn pds_from_document(doc: DidDocument) -> Result<String> {
     let services = doc.service.ok_or_else(|| anyhow!("no services in DID document"))?;
 
     for service in services {
@@ -183,5 +232,37 @@ pub async fn get_auth_server_metadata(
         ));
     }
 
-    response.json().await.context("failed to parse AS metadata")
+    let metadata: AuthServerMetadata =
+        response.json().await.context("failed to parse AS metadata")?;
+    if metadata.issuer != as_url.trim_end_matches('/') {
+        return Err(anyhow!("authorization server issuer does not match its URL"));
+    }
+    Ok(metadata)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_handles() {
+        for ok in ["alice.bsky.social", "luis.eu", "8.cn", "a-b.example.com"] {
+            assert!(is_valid_handle(ok), "{ok}");
+        }
+        for bad in ["alice", "127.0.0.1", "a.com:80", "a.com/x", "x@a.com", ".com", "a..com", "-a.com", ""] {
+            assert!(!is_valid_handle(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn handle_must_be_claimed_by_the_did_document() {
+        let doc: DidDocument = serde_json::from_value(serde_json::json!({
+            "id": "did:plc:abc",
+            "alsoKnownAs": ["https://site.test", "at://Alice.test", "at://old.test"],
+        }))
+        .unwrap();
+        assert!(claims_handle(&doc, "alice.test"));
+        assert!(!claims_handle(&doc, "old.test"));
+        assert!(!claims_handle(&doc, "mallory.test"));
+    }
 }

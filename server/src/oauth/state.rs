@@ -9,9 +9,11 @@ pub struct PendingAuth {
     pub code_verifier: String,
     pub dpop_private_key_pem: String,
     pub dpop_public_jwk: Jwk,
+    /// The authorization server's `issuer`
     pub authorization_server: String,
     pub token_endpoint: String,
     pub pds_url: String,
+    pub did: String,
     pub handle: String,
     pub created_at: DateTime<Utc>,
 }
