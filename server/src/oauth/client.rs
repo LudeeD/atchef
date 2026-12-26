@@ -15,7 +15,10 @@ use sha2::{Digest, Sha256};
 use super::discovery::AuthServerMetadata;
 use super::dpop;
 
-pub const SCOPE: &str = "atproto repo:eu.atchef.recipe blob?accept=image/*";
+/// The recipe permissions, and the wording people see when approving them, come from
+/// lexicons/eu/atchef/authManageRecipes.json. Publish changes with `goat lex publish`.
+/// Permission sets can't include blobs, so image uploads are asked for separately.
+pub const SCOPE: &str = "atproto include:eu.atchef.authManageRecipes blob?accept=image/*";
 
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
