@@ -16,11 +16,10 @@ Ultra-minimal, text-focused design. Let the content breathe.
 ## Typography
 
 ```
-Font:        system-ui, sans-serif
-Base size:   16px
-Line height: 1.6
-Text color:  #222
-Meta color:  #666
+Titles:      Fraunces, weight 600 (served from /fonts)
+Everything:  Source Sans 3 (served from /fonts)
+Base size:   18px
+Line height: 1.55
 ```
 
 ## Sizing
@@ -28,11 +27,10 @@ Meta color:  #666
 | Element | Size |
 |---------|------|
 | Logo | 18px, weight 600 |
-| Page title (h1) | 24px, weight 600 |
-| Section heading (h2) | 16px, weight 600 |
+| Page title (h1) | 34px, weight 600 |
+| Section heading (h2) | 22px, weight 600, sentence case |
 | Recipe title in list | 17px |
-| Meta text | 14px |
-| Comment meta | 13px |
+| Meta text | 15px |
 
 ## Spacing
 
@@ -93,7 +91,7 @@ Comments (N) (h2, with top border)
 
 - Cards or box containers
 - Background colors (except white/dark)
-- Icons or images
+- Icons, or images other than photos of the food
 - Complex navigation
 - Hover effects beyond underlines
 - Any decoration that doesn't serve readability

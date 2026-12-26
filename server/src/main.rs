@@ -152,6 +152,7 @@ async fn main() {
             "/profile/{handle}/recipe/{rkey}/edit",
             get(handlers::edit_recipe_form).post(handlers::update_recipe),
         )
+        .route("/fonts/{file}", get(handlers::font))
         .route("/blob/{cid}", get(handlers::serve_blob))
         .route(
             "/recipe/new",

@@ -3,8 +3,24 @@ use crate::models::{AuthorInfo, Comment, Recipe, RecipeDetail};
 use maud::{html, Markup, PreEscaped};
 
 const CSS: &str = r#"
+@font-face {
+  font-family: "Fraunces";
+  src: url("/fonts/fraunces.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("/fonts/source-sans-3.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: swap;
+}
+
 /* CSS Custom Properties for Light/Dark Themes */
 :root {
+  --font-title: "Fraunces", Georgia, serif;
+  --font-body: "Source Sans 3", system-ui, sans-serif;
+
   /* Light theme (enhanced contrast) - WCAG AAA compliant */
   --color-text-primary: #0a0a0a;      /* was #222 - 15.8:1 contrast */
   --color-text-secondary: #2d2d2d;    /* was #666 - 8.3:1 contrast */
@@ -20,16 +36,17 @@ const CSS: &str = r#"
   --color-accent-hover: #4a6d4a;
   --color-accent-text: #ffffff;
   --color-error: #8b0000;             /* was #b44 - 7.2:1 contrast */
-  --color-ingredient: #228833;        /* was #2a6 - improved contrast */
+  --color-ingredient: #1c6e2a;
   --color-ingredient-bg: #eaf4ea;
-  --color-equipment: #996677;         /* was #a67 - improved contrast */
+  --color-equipment: #7d4d5d;
   --color-equipment-bg: #f5eef2;
-  --color-timer: #4477aa;            /* was #67a - improved contrast */
+  --color-timer: #2b5c8f;
   --color-timer-bg: #e8f0ff;         /* was #eef - cleaner */
   --color-code-bg: #eeeeee;          /* was #f0f0f0 */
 }
 
 [data-theme="dark"] {
+  color-scheme: dark; /* native checkboxes, inputs and scrollbars */
   /* Dark theme - WCAG AAA compliant */
   --color-text-primary: #f8f8f8;      /* 15.5:1 contrast */
   --color-text-secondary: #d0d0d0;    /* 8.5:1 contrast */
@@ -55,14 +72,18 @@ const CSS: &str = r#"
 }
 
 body {
-  font-family: system-ui, sans-serif;
-  font-size: 16px;
-  line-height: 1.6;
+  font-family: var(--font-body);
+  font-size: 18px;
+  line-height: 1.55;
   color: var(--color-text-primary);
   background: var(--color-background);
   max-width: 600px;
   margin: 0 auto;
   padding: 20px;
+}
+
+button, input {
+  font-family: inherit;
 }
 
 a { 
@@ -117,31 +138,28 @@ header {
 .recipe-action-delete:hover { color: #c0392b; text-decoration: underline; }
 
 h1 {
-  font-size: 28px;
-  font-weight: 700;
-  margin-bottom: 6px;
-  line-height: 1.2;
+  font-family: var(--font-title);
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 24px 0 8px;
+  line-height: 1.12;
 }
 .meta {
-  font-size: 14px;
-  color: var(--color-text-secondary);
-  margin-bottom: 20px;
+  font-size: 15px;
+  color: var(--color-text-meta);
+  margin-bottom: 14px;
 }
 .description {
-  margin-bottom: 20px;
-  font-size: 15px;
+  margin-bottom: 14px;
   color: var(--color-text-secondary);
 }
 .recipe-info-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 24px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 6px;
-  padding: 12px 16px;
+  gap: 4px 24px;
   margin-bottom: 28px;
-  font-size: 14px;
+  font-size: 15px;
 }
 .recipe-info-item {
   color: var(--color-text-meta);
@@ -153,12 +171,12 @@ h1 {
 }
 
 h2 {
-  font-size: 13px;
-  font-weight: 700;
-  margin: 30px 0 14px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--color-text-meta);
+  font-family: var(--font-title);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 32px 0 14px;
+  line-height: 1.3;
 }
 ul, ol {
   margin-left: 20px;
@@ -173,64 +191,110 @@ li {
   padding-top: 20px;
 }
 
-#recipe-ingredients {
+/* A title with a small control at the end of the same line */
+.section-header {
   display: flex;
-  gap: 36px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
-  font-size: 14px;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 32px 0 14px;
 }
-.ing-group {
-  flex: 1;
-  min-width: 120px;
+.section-header h2 {
+  margin: 0;
 }
-.ing-group h2 {
-  margin-top: 0;
+.section-header .count {
+  font: 400 15px var(--font-body);
+  color: var(--color-text-meta);
+  letter-spacing: 0;
+  margin-left: 4px;
 }
-#recipe-ingredients ul {
+
+/* Ingredients look the same here as in the steps */
+.ingredient-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 24px;
 }
-#recipe-ingredients li {
-  margin-bottom: 4px;
-  cursor: default;
-  padding-left: 12px;
-  position: relative;
-}
-#recipe-ingredients li::before {
-  content: "•";
-  position: absolute;
-  left: 0;
-  color: var(--color-text-muted, #888);
-}
-#recipe-ingredients .ingredient-text {
-  cursor: pointer;
-  display: inline-block;
-}
-#recipe-ingredients li.ing-active {
+.ingredient-tags li {
+  background: var(--color-ingredient-bg);
   color: var(--color-ingredient);
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.3;
+  margin: 0;
+  padding: 3px 9px;
+  border-radius: 4px;
 }
-.ingredient.ing-active {
-  outline: 2px solid var(--color-ingredient);
-  outline-offset: 1px;
+.ingredient-tags .amount {
+  color: var(--color-text-secondary);
+  font-weight: normal;
+}
+
+.keep-awake {
+  font-size: 15px;
+  color: var(--color-text-meta);
+  cursor: pointer;
+}
+.keep-awake input {
+  margin: 0 4px 0 0;
+  vertical-align: -1px;
+  accent-color: var(--color-accent);
+}
+
+#recipe-content h3 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 28px 0 12px;
 }
 #recipe-content p {
-  margin: 0 0 10px 0;
+  margin: 0 0 16px;
+}
+#recipe-content .step {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: 12px;
+  align-items: baseline;
+}
+.step-number {
+  font-family: var(--font-title);
+  font-weight: 600;
+  color: var(--color-accent);
+}
+#recipe-content .ingredient,
+#recipe-content .equipment {
+  font-size: inherit;
+  padding: 1px 5px;
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+/* Only timers can be tapped, so only they get an outline */
+#recipe-content .timer {
+  font: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 10px;
+  border: 1px solid currentColor;
+  border-radius: 14px;
 }
 
 .recipe-image {
   width: 100%;
-  max-width: 800px;
-  height: auto;
-  margin: 2rem auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
   display: block;
   border-radius: 8px;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+@media (max-width: 640px) {
+  .recipe-image {
+    width: calc(100% + 40px);
+    margin: 0 -20px;
+    border-radius: 0;
+  }
 }
 
 .comment { 
@@ -662,6 +726,8 @@ pub fn base_layout_with_user_and_class(
                 meta name="viewport" content="width=device-width, initial-scale=1.0";
                 title { (title) }
                 link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧑‍🍳</text></svg>";
+                link rel="preload" href="/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin;
+                link rel="preload" href="/fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin;
                 style { (PreEscaped(CSS)) }
                 script {
                     (PreEscaped(r#"
@@ -820,13 +886,134 @@ if (btn) {
     }
 }
 
-pub fn recipe_page(recipe: &RecipeDetail) -> Markup {
+const RECIPE_PAGE_JS: &str = r#"
+(function() {
+  // Keep the screen on while cooking. The browser drops the lock whenever the
+  // page is hidden, so ask again when it comes back.
+  var awake = document.getElementById('keep-awake');
+  var awakeBox = awake.querySelector('input');
+  var wakeLock = null;
+
+  async function updateWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    if (!awakeBox.checked) {
+      if (wakeLock) wakeLock.release();
+      wakeLock = null;
+    } else if (!document.hidden && (!wakeLock || wakeLock.released)) {
+      try {
+        wakeLock = await navigator.wakeLock.request('screen');
+      } catch (e) {
+        awakeBox.checked = false; // e.g. battery saver
+      }
+    }
+  }
+  awake.hidden = !('wakeLock' in navigator);
+  awakeBox.addEventListener('change', updateWakeLock);
+  document.addEventListener('visibilitychange', updateWakeLock);
+
+  // Browsers only allow sound that was set up during a tap
+  var audio = null;
+  function prepareSound() {
+    var AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    audio = audio || new AudioContext();
+    audio.resume();
+  }
+  function beep() {
+    if (!audio) return;
+    for (var i = 0; i < 6; i++) {
+      var tone = audio.createOscillator();
+      tone.frequency.value = 880;
+      tone.connect(audio.destination);
+      tone.start(audio.currentTime + i * 0.5);
+      tone.stop(audio.currentTime + i * 0.5 + 0.25);
+    }
+  }
+  function notify(label) {
+    // iPhone has no Notification in normal tabs, and Android throws on creating one
+    try {
+      if (Notification.permission === 'granted') {
+        new Notification('AtChef', { body: label + ' timer done' });
+      }
+    } catch (e) {}
+  }
+
+  function formatTime(s) {
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    var tail = String(sec).padStart(2, '0');
+    return h > 0 ? h + ':' + String(m).padStart(2, '0') + ':' + tail : m + ':' + tail;
+  }
+
+  document.querySelectorAll('.timer[data-seconds]').forEach(function(button) {
+    var seconds = parseInt(button.dataset.seconds, 10);
+    var idleText = button.textContent;
+    var label = idleText.replace('⏱', '').trim();
+    var interval = null;
+
+    function stop(text) {
+      clearInterval(interval);
+      interval = null;
+      button.textContent = text;
+      button.classList.remove('timer-running');
+    }
+
+    button.addEventListener('click', function() {
+      if (interval) {
+        if (confirm('Stop the ' + label + ' timer?') && interval) stop(idleText);
+        return;
+      }
+      prepareSound();
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission();
+      }
+      awakeBox.checked = true;
+      updateWakeLock();
+
+      // Count towards a fixed end time: background tabs skip ticks
+      var end = Date.now() + seconds * 1000;
+      function tick() {
+        var remaining = Math.ceil((end - Date.now()) / 1000);
+        if (remaining > 0) {
+          button.textContent = '⏱ ' + formatTime(remaining);
+          return;
+        }
+        stop('✅ ' + label);
+        button.classList.add('timer-done');
+        beep();
+        notify(label);
+      }
+      button.classList.remove('timer-done');
+      button.classList.add('timer-running');
+      interval = setInterval(tick, 250);
+      tick();
+    });
+  });
+})();
+"#;
+
+fn short_units(quantity: &str) -> String {
+    quantity
+        .replace("tablespoons", "tbsp")
+        .replace("tablespoon", "tbsp")
+        .replace("teaspoons", "tsp")
+        .replace("teaspoon", "tsp")
+}
+
+pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool) -> Markup {
     let (rendered_content, ingredients, equipment) = parse_and_render_cooklang(&recipe.content);
 
     html! {
+        @if let Some(image_cid) = &recipe.image_cid {
+            img src=(format!("/blob/{}", image_cid)) alt=(&recipe.name) class="recipe-image";
+        }
+
         h1 { (&recipe.name) }
         div class="meta" {
             "by " (render_author_link(&recipe.author)) " · " (&recipe.time_ago)
+            @if is_owner {
+                " · "
+                a href=(format!("/profile/{}/recipe/{}/edit", recipe.author.handle, recipe.id)) { "Edit" }
+            }
         }
 
         @if let Some(desc) = &recipe.description {
@@ -852,49 +1039,36 @@ pub fn recipe_page(recipe: &RecipeDetail) -> Markup {
             span class="recipe-info-item" { "Serves " strong { (recipe.portions) } }
         }
 
-        @if !ingredients.is_empty() || !equipment.is_empty() {
-            div id="recipe-ingredients" {
-                @if !ingredients.is_empty() {
-                    div class="ing-group" {
-                        h2 { "Ingredients" }
-                        ul {
-                            @for (name, qty) in &ingredients {
-                                li data-ingredient=(name.to_lowercase()) {
-                                    span class="ingredient-text" {
-                                        (name)
-                                        @if !qty.is_empty() {
-                                            " "
-                                            span class="amount" { (qty) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                @if !equipment.is_empty() {
-                    div class="ing-group" {
-                        h2 { "Equipment" }
-                        ul {
-                            @for item in &equipment {
-                                li { (item) }
-                            }
+        @if !ingredients.is_empty() {
+            div class="section-header" {
+                h2 { "Ingredients " span class="count" { (ingredients.len()) } }
+            }
+            ul class="ingredient-tags" {
+                @for (name, qty) in &ingredients {
+                    li {
+                        (name)
+                        @if !qty.is_empty() {
+                            span class="amount" { " " (short_units(qty)) }
                         }
                     }
                 }
             }
         }
 
-        h2 { "Instructions" }
-        div id="recipe-content" {
-            (rendered_content)
+        @if !equipment.is_empty() {
+            h2 { "Equipment" }
+            p { (equipment.join(", ")) }
         }
 
-        @if let Some(image_cid) = &recipe.image_cid {
-            img src=(format!("/blob/{}", image_cid))
-                alt="Recipe image"
-                class="recipe-image"
-                loading="lazy";
+        div class="section-header" {
+            h2 { "Instructions" }
+            label class="keep-awake" id="keep-awake" hidden {
+                input type="checkbox";
+                "Keep screen on"
+            }
+        }
+        div id="recipe-content" {
+            (rendered_content)
         }
 
         @if !recipe.comments.is_empty() {
@@ -904,87 +1078,7 @@ pub fn recipe_page(recipe: &RecipeDetail) -> Markup {
             }
         }
 
-        script { (PreEscaped(r#"
-(function() {
-  var timers = {};
-
-  function formatTime(s) {
-    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-    if (h > 0) return h + 'h ' + String(m).padStart(2,'0') + 'm ' + String(sec).padStart(2,'0') + 's';
-    if (m > 0) return m + 'm ' + String(sec).padStart(2,'0') + 's';
-    return sec + 's';
-  }
-
-  function notify(label) {
-    var msg = '\u23f1 ' + label + ' timer done!';
-    if (Notification.permission === 'granted') {
-      new Notification('AtChef', { body: msg, icon: '/favicon.ico' });
-    } else {
-      alert(msg);
-    }
-  }
-
-  function startTimer(span, seconds, label) {
-    var id = span.dataset.timerId;
-    if (id && timers[id]) {
-      clearInterval(timers[id].interval);
-      span.textContent = '\u23f1 ' + label;
-      span.classList.remove('timer-running', 'timer-done');
-      delete timers[id];
-      return;
-    }
-    if (Notification.permission === 'default') {
-      Notification.requestPermission();
-    }
-    var tid = Date.now() + '_' + Math.random();
-    span.dataset.timerId = tid;
-    var remaining = seconds;
-    span.classList.add('timer-running');
-    span.classList.remove('timer-done');
-    span.textContent = '\u23f1 ' + formatTime(remaining);
-    var interval = setInterval(function() {
-      remaining--;
-      if (remaining <= 0) {
-        clearInterval(interval);
-        delete timers[tid];
-        span.textContent = '\u2705 ' + label;
-        span.classList.remove('timer-running');
-        span.classList.add('timer-done');
-        notify(label);
-      } else {
-        span.textContent = '\u23f1 ' + formatTime(remaining);
-      }
-    }, 1000);
-    timers[tid] = { interval: interval };
-  }
-
-  document.querySelectorAll('.timer[data-seconds]').forEach(function(span) {
-    var seconds = parseInt(span.getAttribute('data-seconds'), 10);
-    var label = span.textContent.replace('\u23f1 ', '').trim();
-    span.style.cursor = 'pointer';
-    span.title = 'Click to start timer';
-    span.addEventListener('click', function() { startTimer(span, seconds, label); });
-    span.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startTimer(span, seconds, label); }
-    });
-  });
-})();
-
-document.querySelectorAll('#recipe-ingredients li[data-ingredient]').forEach(function(li) {
-  var key = li.getAttribute('data-ingredient');
-  var spans = document.querySelectorAll('.ingredient[data-ingredient="' + key + '"]');
-  var ingredientText = li.querySelector('.ingredient-text');
-  
-  ingredientText.addEventListener('mouseenter', function() {
-    li.classList.add('ing-active');
-    spans.forEach(function(s) { s.classList.add('ing-active'); });
-  });
-  ingredientText.addEventListener('mouseleave', function() {
-    li.classList.remove('ing-active');
-    spans.forEach(function(s) { s.classList.remove('ing-active'); });
-  });
-});
-        "#)) }
+        script { (PreEscaped(RECIPE_PAGE_JS)) }
     }
 }
 
@@ -1635,17 +1729,22 @@ fn parse_and_render_cooklang(
 
     let mut html = String::new();
     for section in &recipe.sections {
+        if let Some(name) = &section.name {
+            html.push_str(&format!("<h3>{}</h3>", html_escape(name)));
+        }
         for content_item in &section.content {
             match content_item {
                 Content::Step(step) => {
-                    html.push_str("<p>");
+                    html.push_str(&format!(
+                        "<p class=\"step\"><span class=\"step-number\">{}</span><span>",
+                        step.number
+                    ));
                     for item in &step.items {
                         match item {
                             Item::Text { value } => html.push_str(&html_escape(value)),
                             Item::Ingredient { index } => {
                                 let ing = &recipe.ingredients[*index];
                                 let name = ing.alias.as_deref().unwrap_or(&ing.name);
-                                let key = html_escape(&name.to_lowercase());
                                 let display = match &ing.quantity {
                                     Some(qty) => format!(
                                         "{} <span class=\"amount\">{}</span>",
@@ -1655,7 +1754,7 @@ fn parse_and_render_cooklang(
                                     None => html_escape(name),
                                 };
                                 html.push_str(&format!(
-                                    "<span class=\"ingredient\" data-ingredient=\"{key}\">{display}</span>"
+                                    "<span class=\"ingredient\">{display}</span>"
                                 ));
                             }
                             Item::Cookware { index } => {
@@ -1673,15 +1772,14 @@ fn parse_and_render_cooklang(
                                     (None, Some(name)) => name.clone(),
                                     (None, None) => String::new(),
                                 };
-                                let seconds = timer.quantity.as_ref()
-                                    .and_then(|q| timer_quantity_to_seconds(q))
-                                    .map(|s| format!(" data-seconds=\"{}\"", s))
-                                    .unwrap_or_default();
-                                html.push_str(&format!(
-                                    "<span class=\"timer\" role=\"button\" tabindex=\"0\"{}>⏱ {}</span>",
-                                    seconds,
-                                    html_escape(&display)
-                                ));
+                                let display = html_escape(&display);
+                                let seconds = timer.quantity.as_ref().and_then(timer_quantity_to_seconds);
+                                match seconds {
+                                    Some(seconds) => html.push_str(&format!(
+                                        "<button type=\"button\" class=\"timer\" data-seconds=\"{seconds}\">⏱ {display}</button>"
+                                    )),
+                                    None => html.push_str(&display),
+                                }
                             }
                             Item::InlineQuantity { index } => {
                                 let qty = &recipe.inline_quantities[*index];
@@ -1689,7 +1787,7 @@ fn parse_and_render_cooklang(
                             }
                         }
                     }
-                    html.push_str("</p>");
+                    html.push_str("</span></p>");
                 }
                 Content::Text(text) => {
                     for line in text.lines() {
@@ -1706,7 +1804,7 @@ fn parse_and_render_cooklang(
         }
     }
 
-    // Ingredients list: only definitions (skip re-uses of same ingredient)
+    // Ingredients list, in cooking order: only definitions (skip re-uses of same ingredient)
     let mut ingredients: Vec<(String, String)> = Vec::new();
     let mut equipment: Vec<String> = Vec::new();
 
@@ -1721,7 +1819,6 @@ fn parse_and_render_cooklang(
             ingredients.push((name, qty_str));
         }
     }
-    ingredients.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
 
     for cw in &recipe.cookware {
         use cooklang::model::ComponentRelation;
@@ -1796,5 +1893,34 @@ pub fn admin_simple_result_page(title: &str, message: &str) -> Markup {
         h1 { (title) }
         p { (message) }
         a href="/admin" { "← Back to admin" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_recipe_for_cooking() {
+        let (html, ingredients, _) = parse_and_render_cooklang(
+            "Rinse @red lentils{150%g}.\n\nAdd @coconut <b>oil</b>{} and cook for ~{10%minutes}.\n\nRest ~{2%days}.",
+        );
+        // Cooking order, not alphabetical
+        assert_eq!(ingredients[0], ("red lentils".to_string(), "150 g".to_string()));
+        assert!(ingredients[1].0.starts_with("coconut"));
+
+        assert!(html.0.contains(r#"<span class="step-number">2</span>"#));
+        assert!(html.0.contains(r#"<button type="button" class="timer" data-seconds="600">⏱ 10 minutes</button>"#));
+        // Nothing to count down, so not a button
+        assert_eq!(html.0.matches("<button").count(), 1);
+        assert!(html.0.contains("2 days"));
+        assert!(!html.0.contains("<b>"));
+    }
+
+    #[test]
+    fn shortens_spoon_units() {
+        assert_eq!(short_units("1 tablespoon"), "1 tbsp");
+        assert_eq!(short_units("2 teaspoons"), "2 tsp");
+        assert_eq!(short_units("150 g"), "150 g");
     }
 }

@@ -214,7 +214,8 @@ pub async fn recipe(
 
     match result {
         Ok(detail) => {
-            let content = recipe_page(&detail);
+            let is_owner = user.as_ref().is_some_and(|u| u.handle == handle);
+            let content = recipe_page(&detail, is_owner);
             base_layout_with_user(&format!("{} | AtChef", detail.name), content, user.as_ref().map(|u| u.handle.as_str()))
         }
         Err(e) => {
@@ -1115,6 +1116,22 @@ pub async fn chefs(State(state): State<AppState>, session: Session) -> Markup {
     let user_handle = user.map(|u| u.handle);
     let content = crate::views::chefs_page(&users);
     base_layout_with_user("Chefs | AtChef", content, user_handle.as_deref())
+}
+
+pub async fn font(Path(file): Path<String>) -> Response {
+    let data: &'static [u8] = match file.as_str() {
+        "fraunces.woff2" => include_bytes!("../fonts/fraunces.woff2"),
+        "source-sans-3.woff2" => include_bytes!("../fonts/source-sans-3.woff2"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        data,
+    )
+        .into_response()
 }
 
 pub async fn serve_blob(
