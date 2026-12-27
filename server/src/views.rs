@@ -2056,6 +2056,10 @@ fn parse_and_render_cooklang(
                 .as_ref()
                 .map(|q| format!("{q}"))
                 .unwrap_or_default();
+            // "@onion{1}" and later just "@onion{}" is the same onion
+            if qty_str.is_empty() && ingredients.iter().any(|(listed, _)| *listed == name) {
+                continue;
+            }
             ingredients.push((name, qty_str));
         }
     }
@@ -2180,6 +2184,13 @@ mod tests {
         let edit = edit_recipe_form_page("me.test", "r1", &fields, None).into_string();
         assert!(edit.contains("Boil &lt;eggs&gt;</textarea>"));
         assert!(edit.contains(r#"src="/blob/abc""#));
+    }
+
+    #[test]
+    fn lists_an_ingredient_once_when_mentioned_again() {
+        let (_, ingredients, _) = parse_and_render_cooklang("Chop @onion{1}.\n\nFry the @onion{} with @salt{}.\n\nAdd @onion{2}.");
+        let names: Vec<_> = ingredients.iter().map(|(name, qty)| format!("{name} {qty}")).collect();
+        assert_eq!(names, ["onion 1", "salt ", "onion 2"]);
     }
 
     #[test]
