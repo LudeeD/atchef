@@ -14,10 +14,10 @@ use crate::models::recipe::image_ref;
 use crate::models::{RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
 use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, login_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
-use crate::{AppState, db};
+use crate::{AppState, db, lists};
 
 const PENDING_AUTH_KEY: &str = "pending_auth";
-const USER_KEY: &str = "user";
+pub const USER_KEY: &str = "user";
 
 // Image upload configuration
 const MAX_IMAGE_SIZE_BYTES: usize = 1_000_000; // same as maxSize in the recipe lexicon
@@ -209,7 +209,8 @@ pub async fn recipe(
     match result {
         Ok(detail) => {
             let is_owner = user.as_ref().is_some_and(|u| u.handle == handle);
-            let content = recipe_page(&detail, is_owner);
+            let add_to_list = lists::recipe_control(&state.sqlite_pool, user.as_ref(), &handle, &rkey).await;
+            let content = recipe_page(&detail, is_owner, add_to_list);
             base_layout_with_user(&format!("{} | AtChef", detail.name), content, user.as_ref().map(|u| u.handle.as_str()))
         }
         Err(e) => {
@@ -294,15 +295,17 @@ pub async fn public_profile(
             content: String::new(), // the profile only lists names
         }).collect::<Vec<_>>();
         let is_member = db::is_atchef_member(&state.sqlite_pool, &did).await.unwrap_or(false);
-        Ok((recipes, display_name, description, avatar_url, is_member, on_bluesky))
+        let lists = lists::lists_of(&state.sqlite_pool, &did, "").await?;
+        Ok((recipes, lists, display_name, description, avatar_url, is_member, on_bluesky))
     }
     .await;
 
     match result {
-        Ok((recipes, display_name, description, avatar_url, is_member, on_bluesky)) => {
+        Ok((recipes, lists, display_name, description, avatar_url, is_member, on_bluesky)) => {
             let content = crate::views::public_profile_page(
                 &handle,
                 &recipes,
+                lists::profile_lists(&handle, &lists, is_owner),
                 is_owner,
                 display_name.as_deref(),
                 description.as_deref(),
@@ -931,7 +934,7 @@ async fn refresh_session(
     Ok(())
 }
 
-async fn refresh_and_build_agent(
+pub async fn refresh_and_build_agent(
     user: &mut AuthenticatedUser,
     state: &AppState,
     session: &Session,

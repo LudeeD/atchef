@@ -4,13 +4,13 @@
   "defs": {
     "main": {
       "type": "permission-set",
-      "title": "Manage your recipes",
-      "detail": "Publish, edit and delete your AtChef recipes",
+      "title": "Manage your recipes and lists",
+      "detail": "Publish, edit and delete your AtChef recipes and recipe lists",
       "permissions": [
         {
           "type": "permission",
           "resource": "repo",
-          "collection": ["eu.atchef.recipe"]
+          "collection": ["eu.atchef.recipe", "eu.atchef.list", "eu.atchef.listItem"]
         }
       ]
     }

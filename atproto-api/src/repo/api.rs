@@ -160,6 +160,34 @@ impl<'a, S: Session> RepoApi<'a, S> {
             .await
     }
 
+    /// Delete several records from one collection. Each batch of 200, the most the
+    /// server accepts at once, is deleted completely or not at all.
+    pub async fn delete_records(
+        &self,
+        repo: &str,
+        collection: &str,
+        rkeys: &[String],
+    ) -> Result<(), Error> {
+        let client = XrpcClient::new(self.session, self.http);
+        for batch in rkeys.chunks(200) {
+            let writes: Vec<_> = batch
+                .iter()
+                .map(|rkey| {
+                    serde_json::json!({
+                        "$type": "com.atproto.repo.applyWrites#delete",
+                        "collection": collection,
+                        "rkey": rkey,
+                    })
+                })
+                .collect();
+            let input = serde_json::json!({ "repo": repo, "writes": writes });
+            client
+                .post_no_response("com.atproto.repo.applyWrites", &input)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// List records in a collection.
     ///
     /// # Arguments

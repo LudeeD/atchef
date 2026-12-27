@@ -17,6 +17,7 @@ mod gemini;
 mod handlers;
 #[allow(dead_code)]
 mod lexicons;
+mod lists;
 mod models;
 mod oauth;
 mod sync;
@@ -148,6 +149,12 @@ async fn main() {
         .route("/profile/{handle}", get(handlers::public_profile))
         .route("/profile/{handle}/recipe/{rkey}", get(handlers::recipe))
         .route("/profile/{handle}/recipe/{rkey}/delete", post(handlers::delete_recipe))
+        .route("/profile/{handle}/recipe/{rkey}/lists", post(lists::save_recipe_lists))
+        .route("/list/new", get(lists::new_form).post(lists::create))
+        .route("/profile/{handle}/list/{rkey}", get(lists::show))
+        .route("/profile/{handle}/list/{rkey}/edit", get(lists::edit_form).post(lists::update))
+        .route("/profile/{handle}/list/{rkey}/remove", post(lists::remove_recipe))
+        .route("/profile/{handle}/list/{rkey}/delete", post(lists::delete))
         .route(
             "/profile/{handle}/recipe/{rkey}/edit",
             get(handlers::edit_recipe_form).post(handlers::update_recipe),

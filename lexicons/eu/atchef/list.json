@@ -1,0 +1,37 @@
+{
+  "lexicon": 1,
+  "id": "eu.atchef.list",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A public list of recipes. Its recipes are separate eu.atchef.listItem records",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": [
+          "name",
+          "createdAt"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 640,
+            "maxGraphemes": 64,
+            "description": "List name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 3000,
+            "maxGraphemes": 300,
+            "description": "What the list is about"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the list was created"
+          }
+        }
+      }
+    }
+  }
+}

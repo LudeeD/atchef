@@ -185,6 +185,131 @@ header {
   color: inherit;
 }
 
+/* Lists */
+.list-banner {
+  margin-bottom: 36px;
+  padding: 24px 20px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+}
+.list-banner .meta {
+  margin: 8px 0 0;
+}
+.list-banner h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.list-banner p {
+  margin: 10px 0;
+  white-space: pre-line;
+}
+.list-banner .home-actions {
+  margin-top: 18px;
+}
+.delete-list {
+  margin-top: 40px;
+  font-size: 15px;
+  color: var(--color-text-meta);
+}
+.meta .list-button {
+  font-family: inherit;
+  color: var(--color-accent);
+}
+.meta .list-button:hover {
+  color: var(--color-accent-hover);
+}
+.list-sheet {
+  width: min(400px, calc(100% - 32px));
+  padding: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 12px;
+  background: var(--color-background);
+  color: var(--color-text-primary);
+  font-size: 18px;
+}
+.list-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.list-sheet form {
+  padding: 24px;
+}
+.list-sheet h2 {
+  margin: 0 0 12px;
+}
+.list-sheet-lists {
+  max-height: 45vh;
+  overflow-y: auto;
+  /* Room for the focus outline, which scrolling would cut off */
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+.list-sheet label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  cursor: pointer;
+}
+.list-sheet input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--color-accent);
+}
+.list-sheet-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.list-sheet .count {
+  font-size: 15px;
+  color: var(--color-text-meta);
+}
+.list-sheet input[type="text"] {
+  width: 100%;
+  padding: 13px 0;
+  border: none;
+  border-bottom: 1px solid var(--color-border-subtle);
+  border-radius: 0;
+  outline: none;
+  font: inherit;
+  background: none;
+  color: inherit;
+}
+.list-sheet input[type="text"]:focus {
+  border-bottom-color: var(--color-accent);
+}
+.list-sheet-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 20px;
+}
+/* On phones it slides in from the bottom, within reach of a thumb */
+@media (max-width: 600px) {
+  .list-sheet {
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+  .list-sheet[open] {
+    animation: sheet-in 0.2s ease-out;
+  }
+}
+@keyframes sheet-in {
+  from { transform: translateY(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .list-sheet[open] {
+    animation: none;
+  }
+}
+
 /* Profile */
 .profile-header {
   display: flex;
@@ -229,6 +354,26 @@ header {
 }
 .profile-list-meta a {
   color: inherit;
+}
+
+.list-row a {
+  flex: 1;
+  min-width: 0;
+}
+.list-row-name {
+  display: block;
+  font-family: var(--font-title);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.list-row-preview {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  color: var(--color-text-meta);
 }
 
 .link-button {
@@ -921,9 +1066,7 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
                 } @else {
                     a href="/login" class="home-btn" { "Log in" }
                 }
-                @if recipes.len() > 1 {
-                    button type="button" id="random-recipe" class="home-btn secondary" { "Random Recipe" }
-                }
+                @if recipes.len() > 1 { (random_recipe_button()) }
             }
         }
 
@@ -931,25 +1074,29 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
             p { "No recipes yet." }
         }
         @for recipe in recipes {
-            div class="recipe-row" {
-                a class="recipe-row-title" href=(format!("/profile/{}/recipe/{}", recipe.author_handle, recipe.rkey)) { (&recipe.name) }
-                p class="recipe-excerpt" { (recipe_excerpt(&recipe.content)) }
-                div class="recipe-row-meta" {
-                    @if recipe.time > 0 { (format_minutes(recipe.time)) " · " }
-                    a href=(format!("/profile/{}", recipe.author_handle)) { (&recipe.author_handle) }
-                }
+            (recipe_row(recipe))
+        }
+    }
+}
+
+/// Opens one of the recipes shown on the page.
+pub fn random_recipe_button() -> Markup {
+    html! {
+        button type="button" class="home-btn secondary" onclick="const links = document.querySelectorAll('.recipe-row-title'); links[Math.floor(Math.random() * links.length)].click()" { "Random Recipe" }
+    }
+}
+
+/// A recipe with its opening steps, on the home page and in lists.
+pub fn recipe_row(recipe: &RecipeRow) -> Markup {
+    html! {
+        div class="recipe-row" {
+            a class="recipe-row-title" href=(format!("/profile/{}/recipe/{}", recipe.author_handle, recipe.rkey)) { (&recipe.name) }
+            p class="recipe-excerpt" { (recipe_excerpt(&recipe.content)) }
+            div class="recipe-row-meta" {
+                @if recipe.time > 0 { (format_minutes(recipe.time)) " · " }
+                a href=(format!("/profile/{}", recipe.author_handle)) { (&recipe.author_handle) }
             }
         }
-
-        script { (PreEscaped(r#"
-var random = document.getElementById('random-recipe');
-if (random) {
-  random.addEventListener('click', function() {
-    var links = document.querySelectorAll('.recipe-row-title');
-    location.href = links[Math.floor(Math.random() * links.length)].href;
-  });
-}
-        "#)) }
     }
 }
 
@@ -1130,7 +1277,7 @@ fn short_units(quantity: &str) -> String {
         .replace("teaspoon", "tsp")
 }
 
-pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool) -> Markup {
+pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool, add_to_list: Markup) -> Markup {
     let (rendered_content, ingredients, equipment) = parse_and_render_cooklang(&recipe.content);
 
     html! {
@@ -1145,6 +1292,7 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool) -> Markup {
                 " · "
                 a href=(format!("/profile/{}/recipe/{}/edit", recipe.author.handle, recipe.id)) { "Edit" }
             }
+            (add_to_list)
         }
 
         @if let Some(desc) = &recipe.description {
@@ -1240,6 +1388,7 @@ fn render_comments(comments: &[Comment]) -> Markup {
 pub fn public_profile_page(
     handle: &str,
     recipes: &[RecipeRow],
+    lists: Markup,
     is_owner: bool,
     display_name: Option<&str>,
     description: Option<&str>,
@@ -1276,6 +1425,8 @@ pub fn public_profile_page(
         @if let Some(bio) = description {
             p class="profile-bio" { (bio) }
         }
+
+        (lists)
 
         div class="section-header" {
             h2 { "Recipes " span class="count" { (recipes.len()) } }

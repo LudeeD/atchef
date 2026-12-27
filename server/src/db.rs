@@ -68,6 +68,43 @@ pub async fn init_db(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS lists (
+            owner_did TEXT NOT NULL,
+            rkey TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            owner_handle TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (owner_did, rkey)
+        )
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS list_items (
+            owner_did TEXT NOT NULL,
+            rkey TEXT NOT NULL,
+            list_uri TEXT NOT NULL,
+            recipe_uri TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (owner_did, rkey)
+        )
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_list_items_list ON list_items(list_uri)")
+        .execute(pool)
+        .await?;
+
     // Create blob cache table
     sqlx::query(
         r#"

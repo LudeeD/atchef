@@ -5,7 +5,14 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 use tokio_tungstenite::connect_async;
 
-use crate::{db, models::recipe::image_ref, oauth::discovery};
+use crate::{
+    db,
+    lists::{self, LIST, LIST_ITEM},
+    models::recipe::image_ref,
+    oauth::discovery,
+};
+
+const RECIPE: &str = "eu.atchef.recipe";
 
 #[derive(Deserialize)]
 struct JetstreamEvent {
@@ -18,7 +25,6 @@ struct JetstreamEvent {
 #[derive(Deserialize)]
 struct JetstreamCommit {
     operation: String,
-    #[allow(dead_code)]
     collection: String,
     rkey: String,
     record: Option<serde_json::Value>,
@@ -40,6 +46,24 @@ struct RecipeRecord {
     image: Option<serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+struct ListRecord {
+    name: String,
+    description: Option<String>,
+    #[serde(rename = "createdAt")]
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct ListItemRecord {
+    list: String,
+    recipe: String,
+    #[serde(default)]
+    position: i64,
+    #[serde(rename = "createdAt")]
+    created_at: String,
+}
+
 pub async fn run(client: reqwest::Client, pool: SqlitePool) {
     loop {
         if let Err(e) = connect_and_consume(&client, &pool).await {
@@ -51,13 +75,12 @@ pub async fn run(client: reqwest::Client, pool: SqlitePool) {
 
 async fn connect_and_consume(client: &reqwest::Client, pool: &SqlitePool) -> anyhow::Result<()> {
     let cursor = db::get_cursor(pool).await?;
-    let url = match cursor {
-        Some(c) => format!(
-            "wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=eu.atchef.recipe&cursor={}",
-            c
-        ),
-        None => "wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=eu.atchef.recipe".to_string(),
-    };
+    let mut url = format!(
+        "wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections={RECIPE}&wantedCollections={LIST}&wantedCollections={LIST_ITEM}"
+    );
+    if let Some(cursor) = cursor {
+        url.push_str(&format!("&cursor={cursor}"));
+    }
 
     tracing::info!("connecting to jetstream (cursor: {:?})", cursor);
     let (ws_stream, _) = connect_async(&url).await?;
@@ -94,35 +117,36 @@ async fn connect_and_consume(client: &reqwest::Client, pool: &SqlitePool) -> any
             None => continue,
         };
 
-        match commit.operation.as_str() {
-            "create" | "update" => {
-                let record_val = match commit.record {
-                    Some(v) => v,
-                    None => continue,
-                };
-                let record: RecipeRecord = match serde_json::from_value(record_val) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::warn!("failed to parse recipe record: {e}");
-                        continue;
-                    }
-                };
-                let handle = match discovery::resolve_did_to_handle(client, &event.did).await {
-                    Ok(h) => h,
-                    Err(e) => {
-                        tracing::warn!("failed to resolve DID {}: {e}", event.did);
-                        continue;
-                    }
-                };
-                let uri = format!("at://{}/eu.atchef.recipe/{}", event.did, commit.rkey);
-                let (image_cid, image_mime_type) = image_ref(record.image.as_ref());
+        let record = format!("{}/{}/{}", event.did, commit.collection, commit.rkey);
+        if let Err(e) = apply_commit(client, pool, &event.did, commit).await {
+            tracing::warn!("failed to sync {record}: {e}");
+        }
 
-                if let Err(e) = db::save_recipe(
+        event_count += 1;
+        if event_count % 100 == 0 {
+            let _ = db::save_cursor(pool, event.time_us).await;
+        }
+    }
+
+    Ok(())
+}
+
+async fn apply_commit(client: &reqwest::Client, pool: &SqlitePool, did: &str, commit: JetstreamCommit) -> anyhow::Result<()> {
+    let rkey = &commit.rkey;
+    let uri = format!("at://{did}/{}/{rkey}", commit.collection);
+
+    match (commit.operation.as_str(), commit.record) {
+        ("create" | "update", Some(record)) => match commit.collection.as_str() {
+            RECIPE => {
+                let record: RecipeRecord = serde_json::from_value(record)?;
+                let handle = discovery::resolve_did_to_handle(client, did).await?;
+                let (image_cid, image_mime_type) = image_ref(record.image.as_ref());
+                db::save_recipe(
                     pool,
                     &uri,
-                    &event.did,
+                    did,
                     &handle,
-                    &commit.rkey,
+                    rkey,
                     &record.name,
                     &record.content,
                     record.portions.unwrap_or(0) as u32,
@@ -135,23 +159,81 @@ async fn connect_and_consume(client: &reqwest::Client, pool: &SqlitePool) -> any
                     image_mime_type.as_deref(),
                 )
                 .await
-                {
-                    tracing::warn!("failed to save recipe {}: {e}", uri);
-                }
             }
-            "delete" => {
-                if let Err(e) = db::delete_recipe(pool, &commit.rkey, &event.did).await {
-                    tracing::warn!("failed to delete recipe {}/{}: {e}", event.did, commit.rkey);
-                }
+            LIST => {
+                let record: ListRecord = serde_json::from_value(record)?;
+                let list = lists::List {
+                    rkey: rkey.clone(),
+                    uri,
+                    owner_did: did.to_string(),
+                    owner_handle: discovery::resolve_did_to_handle(client, did).await?,
+                    name: record.name,
+                    description: record.description,
+                    created_at: record.created_at,
+                };
+                lists::save_list(pool, &list).await
             }
-            _ => {}
-        }
-
-        event_count += 1;
-        if event_count % 100 == 0 {
-            let _ = db::save_cursor(pool, event.time_us).await;
-        }
+            LIST_ITEM => {
+                let record: ListItemRecord = serde_json::from_value(record)?;
+                let item = lists::ListItem {
+                    owner_did: did,
+                    rkey,
+                    list_uri: &record.list,
+                    recipe_uri: &record.recipe,
+                    position: record.position,
+                    created_at: &record.created_at,
+                };
+                lists::save_item(pool, &item).await
+            }
+            _ => Ok(()),
+        },
+        ("delete", _) => match commit.collection.as_str() {
+            RECIPE => db::delete_recipe(pool, rkey, did).await,
+            LIST => lists::delete_list(pool, did, rkey).await,
+            LIST_ITEM => lists::delete_item(pool, did, rkey).await,
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     }
+}
 
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lists::tests::{add_test_list, add_test_recipe, test_pool};
+
+    #[tokio::test]
+    async fn applies_events_to_the_right_kind_of_record() {
+        let pool = test_pool().await;
+        let client = reqwest::Client::new();
+        let commit = |operation: &str, collection: &str, rkey: &str, record: Option<serde_json::Value>| JetstreamCommit {
+            operation: operation.into(),
+            collection: collection.into(),
+            rkey: rkey.into(),
+            record,
+        };
+        let me = "did:plc:me";
+        // Same record key for all three, to catch mix-ups
+        let recipe = add_test_recipe(&pool, me, "same", "Soup").await;
+        let list = add_test_list(&pool, me, "same").await;
+        let item = serde_json::json!({ "list": list.uri, "recipe": recipe, "position": 0, "createdAt": "2026-01-01T00:00:00Z" });
+
+        apply_commit(&client, &pool, me, commit("create", LIST_ITEM, "same", Some(item.clone()))).await.unwrap();
+        assert!(lists::lists_of(&pool, me, &recipe).await.unwrap()[0].has_recipe);
+
+        // Someone else's delete doesn't touch my records
+        apply_commit(&client, &pool, "did:plc:other", commit("delete", LIST, "same", None)).await.unwrap();
+        apply_commit(&client, &pool, me, commit("delete", LIST_ITEM, "same", None)).await.unwrap();
+        let lists = lists::lists_of(&pool, me, &recipe).await.unwrap();
+        assert!(lists.len() == 1 && !lists[0].has_recipe);
+
+        apply_commit(&client, &pool, me, commit("delete", LIST, "same", None)).await.unwrap();
+        assert!(lists::lists_of(&pool, me, &recipe).await.unwrap().is_empty());
+        assert_eq!(db::get_all_recipes(&pool).await.unwrap().len(), 1);
+
+        apply_commit(&client, &pool, me, commit("delete", RECIPE, "same", None)).await.unwrap();
+        assert!(db::get_all_recipes(&pool).await.unwrap().is_empty());
+
+        assert!(apply_commit(&client, &pool, me, commit("create", LIST_ITEM, "bad", Some(serde_json::json!({})))).await.is_err());
+    }
 }
