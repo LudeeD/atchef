@@ -150,6 +150,13 @@ pub async fn init_db(pool: &SqlitePool) -> anyhow::Result<()> {
         }
     }
 
+    let has_language: bool = sqlx::query_scalar("SELECT COUNT(*) > 0 FROM pragma_table_info('recipes') WHERE name = 'language'")
+        .fetch_one(pool)
+        .await?;
+    if !has_language {
+        sqlx::query("ALTER TABLE recipes ADD COLUMN language TEXT").execute(pool).await?;
+    }
+
     // Create index for recipe images (only after columns exist)
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_recipes_image_cid ON recipes(image_cid)")
         .execute(pool)
@@ -211,11 +218,12 @@ pub async fn save_recipe(
     cook_time: Option<u32>,
     image_cid: Option<&str>,
     image_mime_type: Option<&str>,
+    language: Option<&str>,
 ) -> anyhow::Result<()> {
     sqlx::query(
         r#"
-        INSERT INTO recipes (author_did, rkey, uri, author_handle, name, content, portions, time, created_at, description, prep_time, cook_time, image_cid, image_mime_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO recipes (author_did, rkey, uri, author_handle, name, content, portions, time, created_at, description, prep_time, cook_time, image_cid, image_mime_type, language)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(author_did, rkey) DO UPDATE SET
             uri = excluded.uri,
             author_handle = excluded.author_handle,
@@ -228,7 +236,8 @@ pub async fn save_recipe(
             prep_time = excluded.prep_time,
             cook_time = excluded.cook_time,
             image_cid = excluded.image_cid,
-            image_mime_type = excluded.image_mime_type
+            image_mime_type = excluded.image_mime_type,
+            language = excluded.language
         "#,
     )
     .bind(author_did)
@@ -245,6 +254,7 @@ pub async fn save_recipe(
     .bind(cook_time)
     .bind(image_cid)
     .bind(image_mime_type)
+    .bind(language)
     .execute(pool)
     .await?;
 
@@ -265,6 +275,7 @@ struct SqliteRecipeDetailRow {
     cook_time: Option<i64>,
     image_cid: Option<String>,
     image_mime_type: Option<String>,
+    language: Option<String>,
 }
 
 pub struct RecipeDetailRow {
@@ -280,12 +291,13 @@ pub struct RecipeDetailRow {
     pub cook_time: Option<u32>,
     pub image_cid: Option<String>,
     pub image_mime_type: Option<String>,
+    pub language: Option<String>,
 }
 
 pub async fn get_recipe(pool: &SqlitePool, author_handle: &str, rkey: &str) -> anyhow::Result<Option<RecipeDetailRow>> {
     let row = sqlx::query_as::<_, SqliteRecipeDetailRow>(
         r#"
-        SELECT rkey, author_handle, name, content, portions, time, created_at, description, prep_time, cook_time, image_cid, image_mime_type
+        SELECT rkey, author_handle, name, content, portions, time, created_at, description, prep_time, cook_time, image_cid, image_mime_type, language
         FROM recipes
         WHERE author_handle = ? AND rkey = ? AND content IS NOT NULL
         "#,
@@ -310,6 +322,7 @@ pub async fn get_recipe(pool: &SqlitePool, author_handle: &str, rkey: &str) -> a
         cook_time: r.cook_time.map(|v| v as u32),
         image_cid: r.image_cid,
         image_mime_type: r.image_mime_type,
+        language: r.language,
     }))
 }
 
@@ -321,12 +334,13 @@ pub struct RecipeRow {
     /// Total minutes, 0 if unknown
     pub time: i64,
     pub content: String,
+    pub language: Option<String>,
 }
 
 pub async fn get_all_recipes(pool: &SqlitePool) -> anyhow::Result<Vec<RecipeRow>> {
     let rows = sqlx::query_as(
         r#"
-        SELECT rkey, author_handle, name, COALESCE(time, 0) AS time, COALESCE(content, '') AS content
+        SELECT rkey, author_handle, name, COALESCE(time, 0) AS time, COALESCE(content, '') AS content, language
         FROM recipes
         ORDER BY created_at DESC
         "#,
@@ -334,6 +348,14 @@ pub async fn get_all_recipes(pool: &SqlitePool) -> anyhow::Result<Vec<RecipeRow>
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// Language tags used by recipes, once each.
+pub async fn get_recipe_languages(pool: &SqlitePool) -> anyhow::Result<Vec<String>> {
+    let languages = sqlx::query_scalar("SELECT DISTINCT language FROM recipes WHERE language IS NOT NULL")
+        .fetch_all(pool)
+        .await?;
+    Ok(languages)
 }
 
 pub async fn upsert_user(pool: &SqlitePool, did: &str, handle: &str) -> anyhow::Result<()> {

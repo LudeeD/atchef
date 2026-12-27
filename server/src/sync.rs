@@ -44,6 +44,7 @@ struct RecipeRecord {
     #[serde(rename = "cookTime")]
     cook_time: Option<u64>,
     image: Option<serde_json::Value>,
+    language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +158,7 @@ async fn apply_commit(client: &reqwest::Client, pool: &SqlitePool, did: &str, co
                     record.cook_time.map(|v| v as u32),
                     image_cid.as_deref(),
                     image_mime_type.as_deref(),
+                    record.language.as_deref(),
                 )
                 .await
             }

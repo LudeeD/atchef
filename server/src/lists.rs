@@ -156,7 +156,7 @@ pub async fn lists_of(pool: &SqlitePool, owner_did: &str, recipe_uri: &str) -> a
 /// Recipes in a list, once each. Deleted and unknown recipes are left out.
 async fn recipes_in(pool: &SqlitePool, list: &List) -> anyhow::Result<Vec<ListedRecipe>> {
     let recipes = sqlx::query_as(
-        "SELECT r.uri, r.rkey, r.author_handle, r.name, COALESCE(r.time, 0) AS time, COALESCE(r.content, '') AS content
+        "SELECT r.uri, r.rkey, r.author_handle, r.name, COALESCE(r.time, 0) AS time, COALESCE(r.content, '') AS content, r.language
          FROM list_items i JOIN recipes r ON r.uri = i.recipe_uri
          WHERE i.list_uri = ? AND i.owner_did = ?
          GROUP BY r.uri ORDER BY MIN(i.position), MIN(i.created_at)",
@@ -710,7 +710,7 @@ pub mod tests {
 
     pub async fn add_test_recipe(pool: &SqlitePool, did: &str, rkey: &str, name: &str) -> String {
         let uri = format!("at://{did}/eu.atchef.recipe/{rkey}");
-        crate::db::save_recipe(pool, &uri, did, "chef.test", rkey, name, "Boil @water{}.", 1, 10, &now(), None, None, None, None, None).await.unwrap();
+        crate::db::save_recipe(pool, &uri, did, "chef.test", rkey, name, "Boil @water{}.", 1, 10, &now(), None, None, None, None, None, Some("pt")).await.unwrap();
         uri
     }
 
@@ -748,6 +748,7 @@ pub mod tests {
 
         let names: Vec<_> = recipes_in(&pool, &list).await.unwrap().into_iter().map(|r| r.recipe.name).collect();
         assert_eq!(names, ["Cake", "Soup"]);
+        assert_eq!(recipes_in(&pool, &list).await.unwrap()[0].recipe.language.as_deref(), Some("pt"));
 
         let mine = lists_of(&pool, "did:plc:me", &soup).await.unwrap();
         assert_eq!((mine[0].recipe_count, mine[0].has_recipe), (2, true));

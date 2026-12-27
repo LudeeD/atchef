@@ -1,4 +1,5 @@
 use atproto_api::Agent;
+use atrium_api::types::string::Language;
 use axum::{
     extract::{Multipart, Path, Query, State},
     http::{header, StatusCode},
@@ -13,7 +14,7 @@ use crate::lexicons::eu::atchef::recipe::RecordData;
 use crate::models::recipe::image_ref;
 use crate::models::{RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
-use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, login_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
+use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, language_settings, login_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
 use crate::{AppState, db, lists};
 
 const PENDING_AUTH_KEY: &str = "pending_auth";
@@ -98,6 +99,7 @@ struct GetRecordValue {
     #[serde(rename = "cookTime")]
     cook_time: Option<u64>,
     image: Option<serde_json::Value>,
+    language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +148,7 @@ pub async fn recipe(
                 cook_time: row.cook_time,
                 image_cid: row.image_cid,
                 image_mime_type: row.image_mime_type,
+                language: row.language,
             });
         }
 
@@ -180,6 +183,7 @@ pub async fn recipe(
             cook_time: record.value.cook_time.map(|v| v as u32),
             image_cid,
             image_mime_type,
+            language: record.value.language.clone(),
         };
 
         let uri = format!("at://{}/eu.atchef.recipe/{}", did, rkey);
@@ -199,6 +203,7 @@ pub async fn recipe(
             recipe_detail.cook_time,
             recipe_detail.image_cid.as_deref(),
             recipe_detail.image_mime_type.as_deref(),
+            recipe_detail.language.as_deref(),
         )
         .await;
 
@@ -293,6 +298,7 @@ pub async fn public_profile(
             name: r.value.name,
             time: r.value.time,
             content: String::new(), // the profile only lists names
+            language: None,
         }).collect::<Vec<_>>();
         let is_member = db::is_atchef_member(&state.sqlite_pool, &did).await.unwrap_or(false);
         let lists = lists::lists_of(&state.sqlite_pool, &did, "").await?;
@@ -302,10 +308,16 @@ pub async fn public_profile(
 
     match result {
         Ok((recipes, lists, display_name, description, avatar_url, is_member, on_bluesky)) => {
+            let settings = if is_owner {
+                language_settings(&db::get_recipe_languages(&state.sqlite_pool).await.unwrap_or_default())
+            } else {
+                maud::html! {}
+            };
             let content = crate::views::public_profile_page(
                 &handle,
                 &recipes,
                 lists::profile_lists(&handle, &lists, is_owner),
+                settings,
                 is_owner,
                 display_name.as_deref(),
                 description.as_deref(),
@@ -580,6 +592,7 @@ pub struct RecipeFormData {
     cook_time: u64,
     content: String,
     image: Option<(Vec<u8>, String)>, // (data, mime_type)
+    language: String,                 // empty if not set
 }
 
 // Photos to parse aren't stored, so we allow a larger size than uploaded images.
@@ -683,7 +696,12 @@ impl RecipeFormData {
             cook_time: self.cook_time,
             content: &self.content,
             image_cid,
+            language: Some(&self.language),
         }
+    }
+
+    fn language(&self) -> Option<Language> {
+        Language::new(self.language.clone()).ok()
     }
 }
 
@@ -706,6 +724,7 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
     let mut cook_time: u64 = 30;
     let mut content = String::new();
     let mut image: Option<(Vec<u8>, String)> = None;
+    let mut language = String::new();
 
     while let Some(field) = multipart.next_field().await? {
         let field_name = field.name().unwrap_or("").to_string();
@@ -734,6 +753,9 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
             }
             "content" => {
                 content = field.text().await?;
+            }
+            "language" => {
+                language = field.text().await?;
             }
             "recipe-image" => {
                 if let Some(file_name) = field.file_name() {
@@ -777,6 +799,7 @@ async fn parse_recipe_multipart(mut multipart: Multipart) -> anyhow::Result<Reci
         cook_time,
         content: content.trim().to_string(),
         image,
+        language: language.trim().to_string(),
     })
 }
 
@@ -843,6 +866,7 @@ pub async fn create_recipe(
             cook_time,
             content: form.content.clone(),
             image: converted_image,
+            language: form.language(),
             created_at: created_at.clone(),
         };
 
@@ -877,6 +901,7 @@ pub async fn create_recipe(
                 cook_time.map(|v| v as u32),
                 original_blob.as_ref().map(|img| img.cid()),
                 original_blob.as_ref().map(|img| img.mime_type.as_str()),
+                form.language().map(|language| language.as_ref().to_string()).as_deref(),
             ).await {
                 tracing::error!("Failed to save recipe to local database cache: {}", e);
                 // Recipe was successfully created in AT Protocol, but local caching failed
@@ -1019,6 +1044,7 @@ pub async fn edit_recipe_form(
                 cook_time: row.cook_time.unwrap_or(0).into(),
                 content: &row.content,
                 image_cid: row.image_cid.as_deref(),
+                language: Some(row.language.as_deref().unwrap_or_default()),
             };
             let content = edit_recipe_form_page(&handle, &rkey, &fields, None);
             base_layout_with_user("Edit Recipe | AtChef", content, Some(&user.handle)).into_response()
@@ -1093,6 +1119,7 @@ pub async fn update_recipe(
             cook_time,
             content: form.content.clone(),
             image: converted_image,
+            language: form.language(),
             created_at,
         };
 
@@ -1117,6 +1144,7 @@ pub async fn update_recipe(
             record.cook_time.map(|v| v as u32),
             image_cid.as_deref(),
             image_mime_type.as_deref(),
+            form.language().map(|language| language.as_ref().to_string()).as_deref(),
         ).await?;
 
         Ok::<_, anyhow::Error>(())

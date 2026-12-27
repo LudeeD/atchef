@@ -15,6 +15,7 @@ pub struct RecipeDetail {
     pub cook_time: Option<u32>,
     pub image_cid: Option<String>,
     pub image_mime_type: Option<String>,
+    pub language: Option<String>,
 }
 
 #[allow(dead_code)]

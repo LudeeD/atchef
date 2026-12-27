@@ -16,6 +16,9 @@ pub struct ParsedRecipe {
     pub cook_time: u64,
     /// Recipe steps in Cooklang syntax.
     pub content: String,
+    /// Two-letter language code, or empty.
+    #[serde(default)]
+    pub language: String,
 }
 
 const PROMPT: &str = r#"You are extracting a cooking recipe from an image (a photo of a cookbook page, a handwritten card, a screenshot, or similar).
@@ -30,6 +33,7 @@ Rules:
 - portions is the number of servings as an integer (default 4 if unknown).
 - prep_time and cook_time are in whole minutes (0 if unknown).
 - description is one short sentence (may be empty).
+- language is the ISO 639-1 code of the language the recipe is written in, e.g. "en". Do not translate the recipe.
 - If the image contains no recipe, return an empty content string.
 - Do not invent ingredients or steps that are not in the image."#;
 
@@ -43,9 +47,10 @@ fn response_schema() -> serde_json::Value {
             "portions": { "type": "INTEGER" },
             "prep_time": { "type": "INTEGER" },
             "cook_time": { "type": "INTEGER" },
-            "content": { "type": "STRING" }
+            "content": { "type": "STRING" },
+            "language": { "type": "STRING" }
         },
-        "required": ["name", "description", "portions", "prep_time", "cook_time", "content"]
+        "required": ["name", "description", "portions", "prep_time", "cook_time", "content", "language"]
     })
 }
 

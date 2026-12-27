@@ -149,6 +149,53 @@ header {
 .home-btn.secondary:hover {
   background: var(--color-surface-alt);
 }
+.more-languages {
+  padding-top: 18px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.more-languages button {
+  font-family: inherit;
+  color: var(--color-accent);
+}
+.more-languages button:hover {
+  color: var(--color-accent-hover);
+}
+.language-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+.language-settings label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.language-settings input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.language-line {
+  margin: 20px 0 0;
+}
+.language-line select {
+  field-sizing: content;
+  appearance: none;
+  padding: 0;
+  border: none;
+  border-bottom: 1.5px dotted var(--color-accent);
+  border-radius: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+.language-line option {
+  background: var(--color-background);
+  color: var(--color-text-primary);
+}
 .recipe-row {
   position: relative;
   margin-bottom: 40px;
@@ -1049,6 +1096,109 @@ pub fn base_layout_with_user_and_class(
     }
 }
 
+/// Languages a recipe can be written in, by their own names.
+const LANGUAGES: &[(&str, &str)] = &[
+    ("ca", "Català"),
+    ("cs", "Čeština"),
+    ("da", "Dansk"),
+    ("de", "Deutsch"),
+    ("en", "English"),
+    ("es", "Español"),
+    ("fr", "Français"),
+    ("it", "Italiano"),
+    ("hu", "Magyar"),
+    ("nl", "Nederlands"),
+    ("no", "Norsk"),
+    ("pl", "Polski"),
+    ("pt", "Português"),
+    ("ro", "Română"),
+    ("fi", "Suomi"),
+    ("sv", "Svenska"),
+    ("tr", "Türkçe"),
+    ("el", "Ελληνικά"),
+    ("uk", "Українська"),
+    ("ar", "العربية"),
+    ("hi", "हिन्दी"),
+    ("zh", "中文"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+];
+
+/// The entry in LANGUAGES for a language tag. Regions are ignored: "pt-BR" is "pt".
+fn known_language(tag: Option<&str>) -> Option<&'static (&'static str, &'static str)> {
+    let code = tag?.split('-').next()?.to_lowercase();
+    LANGUAGES.iter().find(|(known, _)| *known == code)
+}
+
+/// Which languages this browser wants recipes in: those ticked on the profile, or
+/// else the browser's own. An empty list means all of them.
+const RECIPE_LANGUAGES_JS: &str = r#"
+function recipeLanguages() {
+  const saved = localStorage.getItem('recipe-languages');
+  if (saved !== null) return saved.split(',').filter(Boolean);
+  return navigator.languages.map(tag => tag.split('-')[0].toLowerCase());
+}
+"#;
+
+/// Hides recipes in other languages. Recipes without a known language always show,
+/// and so does everything if there is nothing in the wanted languages.
+const HOME_LANGUAGE_JS: &str = r#"
+(function() {
+  const wanted = recipeLanguages();
+  const rows = [...document.querySelectorAll('.recipe-row[data-language]')];
+  if (!rows.some(row => wanted.includes(row.dataset.language))) return;
+  const others = rows.filter(row => !wanted.includes(row.dataset.language));
+  if (others.length === 0) return;
+  others.forEach(row => { row.hidden = true; });
+
+  // "11 more in Português" shows them after the others, for this visit only
+  const names = [...new Set(others.map(row => row.dataset.languageName))];
+  const more = document.getElementById('more-languages');
+  const button = more.querySelector('button');
+  button.textContent = others.length + ' more in ' + new Intl.ListFormat('en').format(names);
+  more.hidden = false;
+  button.addEventListener('click', () => {
+    others.forEach(row => { row.hidden = false; more.before(row); });
+    more.hidden = true;
+    others[0].querySelector('a').focus({ preventScroll: true });
+  });
+})();
+"#;
+
+const LANGUAGE_SETTINGS_JS: &str = r#"
+(function() {
+  const boxes = [...document.querySelectorAll('.language-settings input')];
+  const wanted = recipeLanguages();
+  boxes.forEach(box => {
+    box.checked = wanted.includes(box.value);
+    box.addEventListener('change', () => {
+      localStorage.setItem('recipe-languages', boxes.filter(box => box.checked).map(box => box.value).join(','));
+    });
+  });
+})();
+"#;
+
+/// The recipe languages part of your own profile. `tags` are the languages of all
+/// recipes on AtChef; with fewer than two there is nothing to choose.
+pub fn language_settings(tags: &[String]) -> Markup {
+    let present: Vec<_> = LANGUAGES
+        .iter()
+        .filter(|(code, _)| tags.iter().any(|tag| known_language(Some(tag)).is_some_and(|(c, _)| c == code)))
+        .collect();
+    html! {
+        @if present.len() > 1 {
+            div class="section-header" { h2 { "Recipe languages" } }
+            div class="language-settings" {
+                @for (code, name) in present {
+                    label { input type="checkbox" value=(code); span lang=(code) { (name) } }
+                }
+            }
+            p class="meta" { "What you see on the home page. Tick none to see every language." }
+            script { (PreEscaped(RECIPE_LANGUAGES_JS)) (PreEscaped(LANGUAGE_SETTINGS_JS)) }
+        }
+    }
+}
+
 pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::AuthenticatedUser>) -> Markup {
     let name = user.map(|u| {
         u.profile.as_ref().and_then(|p| p.display_name.as_deref()).unwrap_or(&u.handle)
@@ -1076,22 +1226,25 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
         @for recipe in recipes {
             (recipe_row(recipe))
         }
+        p id="more-languages" class="more-languages" hidden { button type="button" class="link-button" {} }
+        script { (PreEscaped(RECIPE_LANGUAGES_JS)) (PreEscaped(HOME_LANGUAGE_JS)) }
     }
 }
 
 /// Opens one of the recipes shown on the page.
 pub fn random_recipe_button() -> Markup {
     html! {
-        button type="button" class="home-btn secondary" onclick="const links = document.querySelectorAll('.recipe-row-title'); links[Math.floor(Math.random() * links.length)].click()" { "Random Recipe" }
+        button type="button" class="home-btn secondary" onclick="const links = document.querySelectorAll('.recipe-row:not([hidden]) .recipe-row-title'); links[Math.floor(Math.random() * links.length)].click()" { "Random Recipe" }
     }
 }
 
 /// A recipe with its opening steps, on the home page and in lists.
 pub fn recipe_row(recipe: &RecipeRow) -> Markup {
+    let language = known_language(recipe.language.as_deref());
     html! {
-        div class="recipe-row" {
-            a class="recipe-row-title" href=(format!("/profile/{}/recipe/{}", recipe.author_handle, recipe.rkey)) { (&recipe.name) }
-            p class="recipe-excerpt" { (recipe_excerpt(&recipe.content)) }
+        div class="recipe-row" data-language=[language.map(|(code, _)| code)] data-language-name=[language.map(|(_, name)| name)] {
+            a class="recipe-row-title" lang=[&recipe.language] href=(format!("/profile/{}/recipe/{}", recipe.author_handle, recipe.rkey)) { (&recipe.name) }
+            p class="recipe-excerpt" lang=[&recipe.language] { (recipe_excerpt(&recipe.content)) }
             div class="recipe-row-meta" {
                 @if recipe.time > 0 { (format_minutes(recipe.time)) " · " }
                 a href=(format!("/profile/{}", recipe.author_handle)) { (&recipe.author_handle) }
@@ -1285,7 +1438,7 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool, add_to_list: Markup) -
             img src=(format!("/blob/{}", image_cid)) alt=(&recipe.name) class="recipe-image";
         }
 
-        h1 { (&recipe.name) }
+        h1 lang=[&recipe.language] { (&recipe.name) }
         div class="meta" {
             "by " (render_author_link(&recipe.author)) " · " (&recipe.time_ago)
             @if is_owner {
@@ -1296,7 +1449,7 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool, add_to_list: Markup) -
         }
 
         @if let Some(desc) = &recipe.description {
-            p class="description" { (desc) }
+            p class="description" lang=[&recipe.language] { (desc) }
         }
 
         div class="recipe-info-bar" {
@@ -1322,7 +1475,7 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool, add_to_list: Markup) -
             div class="section-header" {
                 h2 { "What you need" }
             }
-            ul class="ingredient-tags" {
+            ul class="ingredient-tags" lang=[&recipe.language] {
                 @for (name, qty) in &ingredients {
                     li {
                         (name)
@@ -1344,7 +1497,7 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool, add_to_list: Markup) -
                 "Keep screen on"
             }
         }
-        div id="recipe-content" {
+        div id="recipe-content" lang=[&recipe.language] {
             (rendered_content)
         }
 
@@ -1389,6 +1542,7 @@ pub fn public_profile_page(
     handle: &str,
     recipes: &[RecipeRow],
     lists: Markup,
+    settings: Markup,
     is_owner: bool,
     display_name: Option<&str>,
     description: Option<&str>,
@@ -1454,6 +1608,7 @@ pub fn public_profile_page(
             }
         }
 
+        (settings)
     }
 }
 
@@ -1481,6 +1636,8 @@ pub struct RecipeFields<'a> {
     pub cook_time: u64,
     pub content: &'a str,
     pub image_cid: Option<&'a str>,
+    /// Empty if the recipe has none, None to suggest the browser's
+    pub language: Option<&'a str>,
 }
 
 impl RecipeFields<'_> {
@@ -1492,6 +1649,7 @@ impl RecipeFields<'_> {
         cook_time: 30,
         content: "",
         image_cid: None,
+        language: None,
     };
 }
 
@@ -1611,6 +1769,20 @@ fn recipe_fields(fields: &RecipeFields) -> Markup {
                 " for equipment, and "
                 code { "~{10%minutes}" }
                 " for timers."
+            }
+        }
+
+        p class="language-line" {
+            label for="language" { "Written in " }
+            select id="language" name="language" data-suggest[fields.language.is_none()] {
+                option value="" { "choose a language" }
+                @for (code, name) in LANGUAGES {
+                    option value=(code) selected[fields.language == Some(*code)] { (name) }
+                }
+                // Set by another app, such as "pt-BR": keep it
+                @if let Some(other) = fields.language.filter(|l| !l.is_empty() && !LANGUAGES.iter().any(|(code, _)| code == l)) {
+                    option value=(other) selected { (known_language(Some(other)).map_or("Other", |(_, name)| name)) " (" (other) ")" }
+                }
             }
         }
     }
@@ -1869,6 +2041,13 @@ document.addEventListener('DOMContentLoaded', function() {
     removeImageBtn.addEventListener('click', resetImage);
 
     // Autofill from a photo via the LLM parser
+    const languageSelect = document.getElementById('language');
+    function setLanguage(tag) {
+        const code = (tag || '').split('-')[0].toLowerCase();
+        if ([...languageSelect.options].some(option => option.value === code)) languageSelect.value = code;
+    }
+    if (languageSelect.hasAttribute('data-suggest')) setLanguage(navigator.language);
+
     const parseInput = document.getElementById('parse-image');
     const parseStatus = document.getElementById('parse-status');
 
@@ -1900,6 +2079,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (data.portions) document.getElementById('portions').value = data.portions;
                 if (typeof data.prep_time === 'number') document.getElementById('prep_time').value = data.prep_time;
                 if (typeof data.cook_time === 'number') document.getElementById('cook_time').value = data.cook_time;
+                if (data.language) setLanguage(data.language);
                 if (data.content) {
                     contentTextarea.value = data.content;
                     updatePreview();
@@ -2191,6 +2371,27 @@ mod tests {
         let (_, ingredients, _) = parse_and_render_cooklang("Chop @onion{1}.\n\nFry the @onion{} with @salt{}.\n\nAdd @onion{2}.");
         let names: Vec<_> = ingredients.iter().map(|(name, qty)| format!("{name} {qty}")).collect();
         assert_eq!(names, ["onion 1", "salt ", "onion 2"]);
+    }
+
+    #[test]
+    fn offers_the_languages_there_are() {
+        let settings = |tags: &[&str]| {
+            let tags: Vec<_> = tags.iter().map(|tag| tag.to_string()).collect();
+            language_settings(&tags).into_string()
+        };
+        let both = settings(&["pt-BR", "en", "xx"]);
+        assert!(both.contains("Português") && both.contains("English") && !both.contains("xx"));
+        assert!(settings(&["pt", "pt-PT", "xx"]).is_empty());
+        assert!(settings(&[]).is_empty());
+    }
+
+    #[test]
+    fn form_keeps_a_language_it_does_not_offer() {
+        let form = |language| recipe_form_page(&RecipeFields { language, ..RecipeFields::EMPTY }, None).into_string();
+        assert!(form(None).contains("data-suggest>"));
+        assert!(form(Some("pt")).contains(r#"<option value="pt" selected>"#));
+        assert!(form(Some("pt-BR")).contains(r#"<option value="pt-BR" selected>Português (pt-BR)"#));
+        assert!(!form(Some("")).contains("data-suggest>"));
     }
 
     #[test]

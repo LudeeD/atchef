@@ -44,6 +44,11 @@
             "maxGraphemes": 200,
             "description": "Brief recipe description or summary"
           },
+          "language": {
+            "type": "string",
+            "format": "language",
+            "description": "Language the recipe is written in"
+          },
           "prepTime": {
             "type": "integer",
             "minimum": 0,

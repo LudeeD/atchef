@@ -16,6 +16,9 @@ pub struct RecordData {
     ///Cover image
     #[serde(skip_serializing_if = "core::option::Option::is_none")]
     pub image: core::option::Option<atrium_api::types::BlobRef>,
+    ///Language the recipe is written in
+    #[serde(skip_serializing_if = "core::option::Option::is_none")]
+    pub language: core::option::Option<atrium_api::types::string::Language>,
     ///Recipe title
     pub name: String,
     ///Number of servings
