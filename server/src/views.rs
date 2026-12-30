@@ -733,12 +733,12 @@ dd {
 }
 
 /* The label is the button; the input stays reachable by keyboard */
-.parse-box input {
+.parse-box input[type="file"] {
   position: absolute;
   opacity: 0;
   width: 1px;
 }
-.parse-box input:focus-visible + label {
+.parse-box input[type="file"]:focus-visible + label {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -747,6 +747,27 @@ dd {
 }
 .parse-box p {
   margin: 0 0 12px;
+}
+
+.parse-link {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.parse-link input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 16px; /* iPhones zoom in on anything smaller */
+  background: var(--color-background);
+  color: var(--color-text-primary);
+}
+.parse-link button {
+  flex: none;
+  font-family: inherit;
 }
 
 .parse-status {
@@ -1665,9 +1686,14 @@ pub fn recipe_form_page(fields: &RecipeFields, error: Option<&str>) -> Markup {
 
         form method="post" action="/recipe/new" class="recipe-form" enctype="multipart/form-data" {
             div class="parse-box" {
-                p { strong { "✨ Autofill from a photo" } br; "Got it in a cookbook or on a card? We'll fill in the form for you." }
+                p { strong { "✨ Autofill from a photo or link" } br; "Got it in a cookbook, on a card or on a website? We'll fill in the form for you." }
                 input type="file" id="parse-image" accept="image/png,image/jpeg,image/webp";
                 label for="parse-image" class="home-btn secondary" { "Choose photo" }
+                div class="parse-link" {
+                    // Not type="url": that would keep the recipe from saving if this isn't valid
+                    input type="text" inputmode="url" id="parse-link" placeholder="or paste a link" aria-label="Link to a recipe" autocomplete="off" autocapitalize="off";
+                    button type="button" id="parse-link-btn" class="home-btn secondary" { "Use link" }
+                }
                 span id="parse-status" class="parse-status" role="status" {}
             }
 
@@ -2040,7 +2066,7 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     removeImageBtn.addEventListener('click', resetImage);
 
-    // Autofill from a photo via the LLM parser
+    // Autofill from a photo or link via the LLM parser
     const languageSelect = document.getElementById('language');
     function setLanguage(tag) {
         const code = (tag || '').split('-')[0].toLowerCase();
@@ -2049,51 +2075,65 @@ document.addEventListener('DOMContentLoaded', function() {
     if (languageSelect.hasAttribute('data-suggest')) setLanguage(navigator.language);
 
     const parseInput = document.getElementById('parse-image');
+    const parseLink = document.getElementById('parse-link');
+    const parseLinkBtn = document.getElementById('parse-link-btn');
     const parseStatus = document.getElementById('parse-status');
+
+    async function autofill(path, body, readingText) {
+        if (contentTextarea.value.trim() && !confirm('Replace what you have written with this recipe?')) return;
+
+        parseStatus.textContent = readingText;
+        parseStatus.className = 'parse-status loading';
+        parseInput.disabled = parseLinkBtn.disabled = true;
+
+        try {
+            const resp = await fetch(path, { method: 'POST', body });
+            if (!resp.ok) {
+                const msg = await resp.text();
+                throw new Error(msg || ('Request failed (' + resp.status + ')'));
+            }
+            const data = await resp.json();
+
+            if (data.name) document.getElementById('name').value = data.name;
+            if (data.description) document.getElementById('description').value = data.description;
+            if (data.portions) document.getElementById('portions').value = data.portions;
+            if (typeof data.prep_time === 'number') document.getElementById('prep_time').value = data.prep_time;
+            if (typeof data.cook_time === 'number') document.getElementById('cook_time').value = data.cook_time;
+            if (data.language) setLanguage(data.language);
+            if (data.content) {
+                contentTextarea.value = data.content;
+                updatePreview();
+            }
+
+            parseStatus.textContent = 'Done. Check it over before saving.';
+            parseStatus.className = 'parse-status success';
+        } catch (err) {
+            parseStatus.textContent = err.message || 'Could not read that recipe.';
+            parseStatus.className = 'parse-status error';
+        } finally {
+            parseInput.disabled = parseLinkBtn.disabled = false;
+        }
+    }
 
     if (parseInput) {
         parseInput.addEventListener('change', async function() {
             const file = parseInput.files[0];
             if (!file) return;
-            if (contentTextarea.value.trim() && !confirm('Replace what you have written with the recipe from this photo?')) {
-                parseInput.value = '';
-                return;
-            }
+            const formData = new FormData();
+            formData.append('image', file);
+            await autofill('/recipe/parse-image', formData, 'Reading photo…');
+            parseInput.value = ''; // so the same photo can be tried again
+        });
 
-            parseStatus.textContent = 'Reading photo…';
-            parseStatus.className = 'parse-status loading';
-
-            try {
-                const formData = new FormData();
-                formData.append('image', file);
-                parseInput.disabled = true;
-                const resp = await fetch('/recipe/parse-image', { method: 'POST', body: formData });
-                if (!resp.ok) {
-                    const msg = await resp.text();
-                    throw new Error(msg || ('Request failed (' + resp.status + ')'));
-                }
-                const data = await resp.json();
-
-                if (data.name) document.getElementById('name').value = data.name;
-                if (data.description) document.getElementById('description').value = data.description;
-                if (data.portions) document.getElementById('portions').value = data.portions;
-                if (typeof data.prep_time === 'number') document.getElementById('prep_time').value = data.prep_time;
-                if (typeof data.cook_time === 'number') document.getElementById('cook_time').value = data.cook_time;
-                if (data.language) setLanguage(data.language);
-                if (data.content) {
-                    contentTextarea.value = data.content;
-                    updatePreview();
-                }
-
-                parseStatus.textContent = 'Done. Check it over before saving.';
-                parseStatus.className = 'parse-status success';
-            } catch (err) {
-                parseStatus.textContent = err.message || 'Could not parse that photo.';
-                parseStatus.className = 'parse-status error';
-            } finally {
-                parseInput.disabled = false;
-                parseInput.value = ''; // so the same photo can be tried again
-            }
+        parseLinkBtn.addEventListener('click', function() {
+            const url = parseLink.value.trim();
+            if (!url) return parseLink.focus();
+            autofill('/recipe/parse-link', new URLSearchParams({ url }), 'Reading page…');
+        });
+        parseLink.addEventListener('keydown', function(event) {
+            if (event.key !== 'Enter') return;
+            event.preventDefault(); // Enter would save the recipe
+            parseLinkBtn.click();
         });
     }
 });

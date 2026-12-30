@@ -20,12 +20,15 @@ mod lexicons;
 mod lists;
 mod models;
 mod oauth;
+mod recipe_link;
 mod sync;
 mod views;
 
 #[derive(Clone)]
 pub struct AppState {
     pub http_client: reqwest::Client,
+    /// For links typed in by users
+    pub link_client: reqwest::Client,
     pub base_url: String,
     pub oauth: oauth::OAuthClient,
     pub refresh_locks: oauth::RefreshLocks,
@@ -133,6 +136,9 @@ async fn main() {
         },
         refresh_locks: Default::default(),
         http_client,
+        link_client: recipe_link::build_client()
+            .context("failed to build link client")
+            .unwrap(),
         base_url,
         sqlite_pool,
         blob_cache,
@@ -171,6 +177,7 @@ async fn main() {
             post(handlers::parse_recipe_image)
                 .layer(DefaultBodyLimit::max(handlers::MAX_PARSE_IMAGE_SIZE_BYTES + 64 * 1024)),
         )
+        .route("/recipe/parse-link", post(handlers::parse_recipe_link))
         .route(
             "/login",
             get(handlers::login_page_handler).post(handlers::login_start),

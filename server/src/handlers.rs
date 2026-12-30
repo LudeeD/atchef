@@ -15,7 +15,7 @@ use crate::models::recipe::image_ref;
 use crate::models::{RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
 use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, language_settings, login_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
-use crate::{AppState, db, lists};
+use crate::{AppState, db, lists, recipe_link};
 
 const PENDING_AUTH_KEY: &str = "pending_auth";
 pub const USER_KEY: &str = "user";
@@ -671,6 +671,51 @@ pub async fn parse_recipe_image(
         tracing::error!("Recipe image parsing failed: {}", e);
         (StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
     })?;
+
+    Ok(Json(recipe))
+}
+
+#[derive(Deserialize)]
+pub struct ParseLinkForm {
+    url: String,
+}
+
+/// Parse the recipe on a linked page into form fields via Gemini. Returns JSON
+/// for the new-recipe form to prefill, with the source credited in the description.
+pub async fn parse_recipe_link(
+    State(state): State<AppState>,
+    session: Session,
+    Form(form): Form<ParseLinkForm>,
+) -> Result<Json<crate::gemini::ParsedRecipe>, (StatusCode, String)> {
+    match session.get::<AuthenticatedUser>(USER_KEY).await {
+        Ok(Some(_)) => {}
+        _ => return Err((StatusCode::UNAUTHORIZED, "Not signed in".to_string())),
+    }
+
+    let api_key = state.gemini_api_key.as_deref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Link parsing is not configured on this server".to_string(),
+        )
+    })?;
+
+    let url = recipe_link::parse_link(&form.url).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let (url, text) = recipe_link::read_link(&state.link_client, url).await.map_err(|e| {
+        tracing::warn!("Reading recipe link failed: {:#}", e);
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "We couldn't read that page. Some sites block this. Try a screenshot of the recipe instead.".to_string(),
+        )
+    })?;
+
+    let mut recipe = crate::gemini::parse_recipe_text(&state.http_client, api_key, &state.gemini_model, &text)
+        .await
+        .map_err(|e| {
+            tracing::error!("Recipe link parsing failed: {}", e);
+            (StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
+        })?;
+    recipe.description = recipe_link::credit_source(&recipe.description, &url);
 
     Ok(Json(recipe))
 }
