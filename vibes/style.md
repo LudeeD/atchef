@@ -12,6 +12,7 @@ Ultra-minimal, text-focused design. Let the content breathe.
 - **White background**, dark text (#222)
 - **Sage green (#5a7d5a)** for links/accents only
 - **No visual flourishes** - no shadows, borders, gradients
+- **A little whimsy** - in how things react, not how they look (see Whimsy)
 
 ## Typography
 
@@ -86,6 +87,17 @@ Comments (N) (h2, with top border)
   comment text
     nested replies indented
 ```
+
+## Whimsy
+
+Things may react when touched, but never move on their own while someone is reading.
+A running timer is the one exception: it fills up, and wobbles in its last 10 seconds.
+
+- Same on phone and desktop: everything works with a tap, nothing depends on hover
+- Short (under a second) and never in the way of cooking
+- No movement with `prefers-reduced-motion`
+- Jokes go where there is nothing else to read: empty lists, missing pages, greetings
+- No confetti, scroll animations, custom cursors or illustrations
 
 ## What to Avoid
 

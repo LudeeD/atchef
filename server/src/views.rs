@@ -123,6 +123,16 @@ header {
   gap: 12px;
   margin-bottom: 36px;
 }
+/* Recipe names flick past here before "Surprise me" opens one */
+.greeting {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.flicking {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .home-actions {
   display: flex;
   gap: 10px;
@@ -379,11 +389,6 @@ header {
 @keyframes sheet-in {
   from { transform: translateY(100%); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .list-sheet[open] {
-    animation: none;
-  }
-}
 
 /* Profile */
 .profile-header {
@@ -552,14 +557,19 @@ li {
   list-style: none;
 }
 .ingredient-tags li {
+  margin: 0;
+}
+.ingredient-tags button {
   background: var(--color-ingredient-bg);
   color: var(--color-ingredient);
   font-size: 16px;
   font-weight: 500;
   line-height: 1.3;
-  margin: 0;
-  padding: 3px 9px;
+  text-align: left;
+  padding: 5px 9px;
+  border: none;
   border-radius: 4px;
+  cursor: pointer;
 }
 .ingredient-tags .equipment {
   color: var(--color-equipment);
@@ -568,6 +578,25 @@ li {
 .ingredient-tags .amount {
   color: var(--color-text-secondary);
   font-weight: normal;
+}
+.ingredient-tags [aria-pressed="true"] {
+  background: var(--color-surface-alt);
+  text-decoration: line-through;
+  animation: pop 0.25s ease-out;
+}
+.ingredient-tags [aria-pressed="true"],
+.ingredient-tags [aria-pressed="true"] .amount {
+  color: var(--color-text-meta);
+}
+@keyframes pop {
+  40% { transform: scale(1.1); }
+}
+.all-gathered {
+  margin: 0;
+  color: var(--color-text-meta);
+}
+.all-gathered:not(:empty) {
+  margin-top: 12px;
 }
 
 .keep-awake {
@@ -940,7 +969,18 @@ dd {
 }
 .timer[data-seconds] { cursor: pointer; }
 .timer[data-seconds]:hover { filter: brightness(0.9); }
-.timer.timer-running { outline: 2px solid var(--color-timer); }
+/* Fills up from the left as the time passes */
+.timer.timer-running {
+  outline: 2px solid var(--color-timer);
+  background-image: linear-gradient(color-mix(in srgb, var(--color-timer) 22%, transparent) 0 0);
+  background-repeat: no-repeat;
+  background-size: var(--elapsed, 0%) 100%;
+}
+.timer.timer-ending { animation: simmer 0.3s ease-in-out infinite; }
+@keyframes simmer {
+  25% { transform: rotate(-2deg); }
+  75% { transform: rotate(2deg); }
+}
 .timer.timer-done { background: #d4edda; color: #155724; outline: none; }
 
 
@@ -1022,6 +1062,12 @@ dd {
   margin-bottom: 25px;
   border-radius: 4px;
   border: 1px solid var(--color-border-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+  }
 }
 "#;
 
@@ -1145,6 +1191,62 @@ pub fn base_layout_with_user_and_class(
     }
 }
 
+/// The server doesn't know what time it is for the reader, so the browser picks.
+const GREETING_JS: &str = r#"
+(function() {
+  const hour = new Date().getHours();
+  document.getElementById('greeting-question').textContent =
+    hour < 5 ? 'Midnight snack?' :
+    hour < 11 ? "What's for breakfast?" :
+    hour < 15 ? "What's for lunch?" :
+    hour < 18 ? 'Something sweet?' :
+    hour < 22 ? "What's for dinner?" :
+    'Midnight snack?';
+})();
+"#;
+
+/// Flicks through the recipe names on the page, then opens the one it stops at.
+const SURPRISE_JS: &str = r#"
+(function() {
+  const button = document.getElementById('surprise');
+  button.addEventListener('click', () => {
+    const links = [...document.querySelectorAll('.recipe-row:not([hidden]) .recipe-row-title')];
+    const start = Math.floor(Math.random() * links.length);
+    const display = document.querySelector('.greeting, .list-banner h1');
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      links[start].click();
+      return;
+    }
+
+    // Keep the size, so the names don't move the page
+    const size = display.getBoundingClientRect();
+    const original = [...display.childNodes];
+    display.style.flexBasis = Math.floor(size.width) + 'px';
+    display.style.height = size.height + 'px';
+    display.classList.add('flicking');
+    button.disabled = true;
+
+    let flicks = 0;
+    const interval = setInterval(() => {
+      const link = links[(start + flicks) % links.length];
+      display.textContent = link.textContent;
+      if (++flicks < 8) return;
+      clearInterval(interval);
+      link.click();
+    }, 70);
+
+    // The back button can show this page again as it was left
+    window.addEventListener('pagehide', () => {
+      clearInterval(interval);
+      display.replaceChildren(...original);
+      display.removeAttribute('style');
+      display.classList.remove('flicking');
+      button.disabled = false;
+    }, { once: true });
+  });
+})();
+"#;
+
 /// Languages a recipe can be written in, by their own names.
 const LANGUAGES: &[(&str, &str)] = &[
     ("ca", "Català"),
@@ -1255,9 +1357,10 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
     html! {
         div class="welcome-card home" {
             @if let Some(name) = name {
-                div { "Hi, " strong { (name) } ". Ready to cook?" }
+                div class="greeting" { "Hi, " strong { (name) } ". " span id="greeting-question" { "Ready to cook?" } }
+                script { (PreEscaped(GREETING_JS)) }
             } @else {
-                div { "Create and share your recipes." }
+                div class="greeting" { "Create and share your recipes." }
             }
             div class="home-actions" {
                 @if user.is_some() {
@@ -1270,7 +1373,7 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
         }
 
         @if recipes.is_empty() {
-            p { "No recipes yet." }
+            p { "The pot's empty." }
         }
         (recipe_rows(recipes))
         p id="more-languages" class="more-languages" hidden { button type="button" class="link-button" {} }
@@ -1281,7 +1384,8 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
 /// Opens one of the recipes shown on the page.
 pub fn random_recipe_button() -> Markup {
     html! {
-        button type="button" class="home-btn secondary" onclick="const links = document.querySelectorAll('.recipe-row:not([hidden]) .recipe-row-title'); links[Math.floor(Math.random() * links.length)].click()" { "Random Recipe" }
+        button type="button" id="surprise" class="home-btn secondary" { "Surprise me" }
+        script { (PreEscaped(SURPRISE_JS)) }
     }
 }
 
@@ -1393,6 +1497,16 @@ fn format_minutes(minutes: i64) -> String {
 
 const RECIPE_PAGE_JS: &str = r#"
 (function() {
+  // Tap what you need to cross it off
+  var tags = [...document.querySelectorAll('.ingredient-tags button')];
+  tags.forEach(function(tag) {
+    tag.addEventListener('click', function() {
+      tag.setAttribute('aria-pressed', tag.getAttribute('aria-pressed') !== 'true');
+      var all = tags.every(function(t) { return t.getAttribute('aria-pressed') === 'true'; });
+      document.getElementById('all-gathered').textContent = all ? 'Mise en place. Off you go.' : '';
+    });
+  });
+
   // Keep the screen on while cooking. The browser drops the lock whenever the
   // page is hidden, so ask again when it comes back.
   var awake = document.getElementById('keep-awake');
@@ -1424,14 +1538,22 @@ const RECIPE_PAGE_JS: &str = r#"
     audio = audio || new AudioContext();
     audio.resume();
   }
-  function beep() {
+  // A kitchen bell, three times so it's heard over the extractor fan. The second,
+  // higher tone fades faster, which is what makes it sound like metal.
+  function ding() {
     if (!audio) return;
-    for (var i = 0; i < 6; i++) {
-      var tone = audio.createOscillator();
-      tone.frequency.value = 880;
-      tone.connect(audio.destination);
-      tone.start(audio.currentTime + i * 0.5);
-      tone.stop(audio.currentTime + i * 0.5 + 0.25);
+    for (var i = 0; i < 3; i++) {
+      var start = audio.currentTime + i * 0.9;
+      [[1568, 0.5, 1.6], [4234, 0.2, 0.6]].forEach(function([frequency, volume, length]) {
+        var tone = audio.createOscillator();
+        var fade = audio.createGain();
+        tone.frequency.value = frequency;
+        fade.gain.setValueAtTime(volume, start);
+        fade.gain.exponentialRampToValueAtTime(0.001, start + length);
+        tone.connect(fade).connect(audio.destination);
+        tone.start(start);
+        tone.stop(start + length);
+      });
     }
   }
   function notify(label) {
@@ -1459,7 +1581,7 @@ const RECIPE_PAGE_JS: &str = r#"
       clearInterval(interval);
       interval = null;
       button.textContent = text;
-      button.classList.remove('timer-running');
+      button.classList.remove('timer-running', 'timer-ending');
     }
 
     button.addEventListener('click', function() {
@@ -1480,11 +1602,13 @@ const RECIPE_PAGE_JS: &str = r#"
         var remaining = Math.ceil((end - Date.now()) / 1000);
         if (remaining > 0) {
           button.textContent = '⏱ ' + formatTime(remaining);
+          button.style.setProperty('--elapsed', (1 - remaining / seconds) * 100 + '%');
+          button.classList.toggle('timer-ending', remaining <= 10);
           return;
         }
         stop('✅ ' + label);
         button.classList.add('timer-done');
-        beep();
+        ding();
         notify(label);
       }
       button.classList.remove('timer-done');
@@ -1552,16 +1676,19 @@ pub fn recipe_page(recipe: &RecipeDetail, is_owner: bool, add_to_list: Markup) -
             ul class="ingredient-tags" lang=[&recipe.language] {
                 @for (name, qty) in &ingredients {
                     li {
-                        (name)
-                        @if !qty.is_empty() {
-                            span class="amount" { " " (short_units(qty)) }
+                        button type="button" aria-pressed="false" {
+                            (name)
+                            @if !qty.is_empty() {
+                                span class="amount" { " " (short_units(qty)) }
+                            }
                         }
                     }
                 }
                 @for item in &equipment {
-                    li class="equipment" { (item) }
+                    li { button type="button" class="equipment" aria-pressed="false" { (item) } }
                 }
             }
+            p class="all-gathered" id="all-gathered" role="status" {}
         }
 
         div class="section-header" {
@@ -1663,7 +1790,7 @@ pub fn public_profile_page(
             }
         }
         @if recipes.is_empty() {
-            p class="meta" { "No recipes yet." }
+            p class="meta" { "The pot's empty." }
         }
         ul class="profile-list" {
             @for recipe in recipes {
@@ -1683,6 +1810,15 @@ pub fn public_profile_page(
         }
 
         (settings)
+    }
+}
+
+/// `what` is what someone ate: a page, a recipe...
+pub fn not_found_page(what: &str) -> Markup {
+    html! {
+        h1 { "Someone ate this " (what) }
+        p { "It doesn't exist, or it was deleted." }
+        p { a href="/" { "Back to home" } }
     }
 }
 

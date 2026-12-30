@@ -14,7 +14,7 @@ use crate::lexicons::eu::atchef::recipe::RecordData;
 use crate::models::recipe::image_ref;
 use crate::models::{RecipeDetail, ProfileRecord};
 use crate::oauth::{client::SCOPE, discovery, dpop, pkce, AuthenticatedUser, DpopSession, OAuthError, PendingAuth};
-use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, language_settings, login_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
+use crate::views::{base_layout, base_layout_with_user, edit_recipe_form_page, language_settings, login_page, not_found_page, recipe_form_page, recipe_list, recipe_page, RecipeFields};
 use crate::{AppState, db, lists, recipe_link};
 
 const PENDING_AUTH_KEY: &str = "pending_auth";
@@ -124,7 +124,7 @@ pub async fn recipe(
     State(state): State<AppState>,
     session: Session,
     Path((handle, rkey)): Path<(String, String)>,
-) -> Markup {
+) -> Response {
     let user = session.get::<AuthenticatedUser>(USER_KEY).await.ok().flatten();
     let result = async {
         // Cache-first: try DB before hitting PDS
@@ -216,20 +216,24 @@ pub async fn recipe(
             let is_owner = user.as_ref().is_some_and(|u| u.handle == handle);
             let add_to_list = lists::recipe_control(&state.sqlite_pool, user.as_ref(), &handle, &rkey).await;
             let content = recipe_page(&detail, is_owner, add_to_list);
-            base_layout_with_user(&format!("{} | AtChef", detail.name), content, user.as_ref().map(|u| u.handle.as_str()))
+            base_layout_with_user(&format!("{} | AtChef", detail.name), content, user.as_ref().map(|u| u.handle.as_str())).into_response()
         }
         Err(e) => {
             tracing::error!("Failed to load recipe {}/{}: {}", handle, rkey, e);
-            base_layout(
-                "Not Found | AtChef",
-                maud::html! {
-                    h1 { "Recipe not found" }
-                    p { "The recipe you're looking for doesn't exist." }
-                    p { a href="/" { "Back to home" } }
-                },
-            )
+            not_found("recipe", user.as_ref())
         }
     }
+}
+
+/// Any address the site doesn't have.
+pub async fn page_not_found(session: Session) -> Response {
+    let user = session.get::<AuthenticatedUser>(USER_KEY).await.ok().flatten();
+    not_found("page", user.as_ref())
+}
+
+pub fn not_found(what: &str, user: Option<&AuthenticatedUser>) -> Response {
+    let page = base_layout_with_user("Not Found | AtChef", not_found_page(what), user.map(|u| u.handle.as_str()));
+    (StatusCode::NOT_FOUND, page).into_response()
 }
 
 pub async fn public_profile(

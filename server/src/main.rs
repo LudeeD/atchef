@@ -194,6 +194,7 @@ async fn main() {
             "/.well-known/oauth-client-metadata",
             get(handlers::client_metadata),
         )
+        .fallback(handlers::page_not_found)
         .layer(session_layer)
         .with_state(state);
 

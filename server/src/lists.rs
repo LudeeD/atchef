@@ -16,7 +16,7 @@ use tower_sessions::Session;
 use crate::{
     AppState,
     db::RecipeRow,
-    handlers::{USER_KEY, refresh_and_build_agent},
+    handlers::{USER_KEY, not_found, refresh_and_build_agent},
     oauth::AuthenticatedUser,
     views::{base_layout_with_user, random_recipe_button, recipe_rows},
 };
@@ -317,7 +317,7 @@ fn list_page(list: &List, recipes: &[ListedRecipe], is_owner: bool) -> Markup {
         }
         @if recipes.is_empty() {
             p class="meta" {
-                "No recipes here yet."
+                "The pot's empty."
                 @if is_owner { " Open one you like and choose \"Add to list\"." }
             }
             @if is_owner { p { a href="/" class="home-btn" { "Find recipes" } } }
@@ -422,7 +422,7 @@ pub fn profile_lists(handle: &str, lists: &[ListSummary], is_owner: bool) -> Mar
                     li class="list-row" {
                         a href=(format!("/profile/{}/list/{}", handle, list.rkey)) {
                             span class="list-row-name" { (list.name) }
-                            span class="list-row-preview" { (list.preview.as_deref().unwrap_or("No recipes yet")) }
+                            span class="list-row-preview" { (list.preview.as_deref().unwrap_or("The pot's empty")) }
                         }
                         div class="profile-list-meta" { span { (list.recipe_count) } }
                     }
@@ -436,16 +436,6 @@ pub fn profile_lists(handle: &str, lists: &[ListSummary], is_owner: bool) -> Mar
 
 async fn signed_in(session: &Session) -> Option<AuthenticatedUser> {
     session.get(USER_KEY).await.ok().flatten()
-}
-
-fn not_found(user: Option<&AuthenticatedUser>) -> Response {
-    let content = html! {
-        h1 { "List not found" }
-        p { "It may have been deleted." }
-        p { a href="/" { "Back to home" } }
-    };
-    let page = base_layout_with_user("Not Found | AtChef", content, user.map(|u| u.handle.as_str()));
-    (StatusCode::NOT_FOUND, page).into_response()
 }
 
 /// Sessions keep the permissions they were approved with, which may predate lists.
@@ -476,7 +466,7 @@ pub async fn show(
 ) -> Response {
     let user = signed_in(&session).await;
     let Ok(Some(list)) = get_list(&state.sqlite_pool, &handle, &rkey).await else {
-        return not_found(user.as_ref());
+        return not_found("list", user.as_ref());
     };
     let recipes = match recipes_in(&state.sqlite_pool, &list).await {
         Ok(recipes) => recipes,
@@ -526,7 +516,7 @@ async fn owned_list(state: &AppState, session: &Session, handle: &str, rkey: &st
     match get_list(&state.sqlite_pool, handle, rkey).await {
         Ok(Some(list)) if list.owner_did == user.did => Ok((user, list)),
         Ok(Some(_)) => Err(StatusCode::FORBIDDEN.into_response()),
-        _ => Err(not_found(Some(&user))),
+        _ => Err(not_found("list", Some(&user))),
     }
 }
 
