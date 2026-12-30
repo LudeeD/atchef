@@ -333,6 +333,8 @@ pub struct RecipeRow {
     pub name: String,
     /// Total minutes, 0 if unknown
     pub time: i64,
+    /// How much of that time is preparation, 0 if unknown
+    pub prep_time: i64,
     pub content: String,
     pub language: Option<String>,
 }
@@ -340,7 +342,7 @@ pub struct RecipeRow {
 pub async fn get_all_recipes(pool: &SqlitePool) -> anyhow::Result<Vec<RecipeRow>> {
     let rows = sqlx::query_as(
         r#"
-        SELECT rkey, author_handle, name, COALESCE(time, 0) AS time, COALESCE(content, '') AS content, language
+        SELECT rkey, author_handle, name, COALESCE(time, 0) AS time, COALESCE(prep_time, 0) AS prep_time, COALESCE(content, '') AS content, language
         FROM recipes
         ORDER BY created_at DESC
         "#,

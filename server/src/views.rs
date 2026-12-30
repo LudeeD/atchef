@@ -196,9 +196,25 @@ header {
   background: var(--color-background);
   color: var(--color-text-primary);
 }
+.recipe-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .recipe-row {
   position: relative;
-  margin-bottom: 40px;
+  margin: 0 0 40px;
+}
+/* The bullet hangs in the page margin, so the text keeps its left edge */
+.recipe-row::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-accent);
 }
 .recipe-row-title {
   font-family: var(--font-title);
@@ -221,6 +237,18 @@ header {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.time-line {
+  display: flex;
+  height: 3px;
+  margin: 12px 0 6px;
+}
+.time-line .prep {
+  background: var(--color-text-primary);
+}
+.time-line .cook {
+  background: var(--color-timer);
+  opacity: 0.45;
 }
 .recipe-row-meta {
   font-size: 15px;
@@ -1179,7 +1207,7 @@ const HOME_LANGUAGE_JS: &str = r#"
   button.textContent = others.length + ' more in ' + new Intl.ListFormat('en').format(names);
   more.hidden = false;
   button.addEventListener('click', () => {
-    others.forEach(row => { row.hidden = false; more.before(row); });
+    others.forEach(row => { row.hidden = false; row.parentNode.append(row); });
     more.hidden = true;
     others[0].querySelector('a').focus({ preventScroll: true });
   });
@@ -1244,9 +1272,7 @@ pub fn recipe_list(recipes: &[RecipeRow], user: Option<&crate::oauth::Authentica
         @if recipes.is_empty() {
             p { "No recipes yet." }
         }
-        @for recipe in recipes {
-            (recipe_row(recipe))
-        }
+        (recipe_rows(recipes))
         p id="more-languages" class="more-languages" hidden { button type="button" class="link-button" {} }
         script { (PreEscaped(RECIPE_LANGUAGES_JS)) (PreEscaped(HOME_LANGUAGE_JS)) }
     }
@@ -1259,17 +1285,44 @@ pub fn random_recipe_button() -> Markup {
     }
 }
 
-/// A recipe with its opening steps, on the home page and in lists.
-pub fn recipe_row(recipe: &RecipeRow) -> Markup {
+/// Recipes with their opening steps, on the home page and in lists.
+pub fn recipe_rows<'a>(recipes: impl IntoIterator<Item = &'a RecipeRow>) -> Markup {
+    html! {
+        // Safari only announces a list without bullets as one when it has the role
+        ul class="recipe-rows" role="list" {
+            @for recipe in recipes { (recipe_row(recipe)) }
+        }
+    }
+}
+
+fn recipe_row(recipe: &RecipeRow) -> Markup {
     let language = known_language(recipe.language.as_deref());
     html! {
-        div class="recipe-row" data-language=[language.map(|(code, _)| code)] data-language-name=[language.map(|(_, name)| name)] {
+        li class="recipe-row" data-language=[language.map(|(code, _)| code)] data-language-name=[language.map(|(_, name)| name)] {
             a class="recipe-row-title" lang=[&recipe.language] href=(format!("/profile/{}/recipe/{}", recipe.author_handle, recipe.rkey)) { (&recipe.name) }
             p class="recipe-excerpt" lang=[&recipe.language] { (recipe_excerpt(&recipe.content)) }
+            (time_line(recipe.time, recipe.prep_time))
             div class="recipe-row-meta" {
                 @if recipe.time > 0 { (format_minutes(recipe.time)) " · " }
                 a href=(format!("/profile/{}", recipe.author_handle)) { (&recipe.author_handle) }
             }
+        }
+    }
+}
+
+/// A line as long as the recipe takes: preparation, then the rest. Every line has the
+/// same scale, so recipes can be compared. Two hours or more fill the row.
+fn time_line(time: i64, prep_time: i64) -> Markup {
+    const FULL_ROW_MINUTES: f64 = 120.0;
+    if time <= 0 {
+        return html! {};
+    }
+    let line = (time as f64 / FULL_ROW_MINUTES).min(1.0) * 100.0;
+    let prep = line * prep_time.clamp(0, time) as f64 / time as f64;
+    html! {
+        div class="time-line" aria-hidden="true" {
+            span class="prep" style=(format!("width:{prep:.1}%")) {}
+            span class="cook" style=(format!("width:{:.1}%", line - prep)) {}
         }
     }
 }
@@ -2439,6 +2492,16 @@ mod tests {
         assert_eq!(format_minutes(45), "45 min");
         assert_eq!(format_minutes(120), "2 h");
         assert_eq!(format_minutes(95), "1 h 35 min");
+    }
+
+    #[test]
+    fn time_line_is_to_scale() {
+        let line = |time, prep| time_line(time, prep).into_string();
+        let widths = |prep: &str, cook: &str| format!(r#"<span class="prep" style="width:{prep}%"></span><span class="cook" style="width:{cook}%"></span>"#);
+        assert!(line(60, 15).contains(&widths("12.5", "37.5")));
+        assert!(line(240, 60).contains(&widths("25.0", "75.0"))); // stops at the full row
+        assert!(line(30, 45).contains(&widths("25.0", "0.0"))); // more preparation than total
+        assert!(line(0, 0).is_empty());
     }
 
     #[test]

@@ -297,6 +297,7 @@ pub async fn public_profile(
             author_handle: handle.clone(),
             name: r.value.name,
             time: r.value.time,
+            prep_time: 0,
             content: String::new(), // the profile only lists names
             language: None,
         }).collect::<Vec<_>>();

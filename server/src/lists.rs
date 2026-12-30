@@ -18,7 +18,7 @@ use crate::{
     db::RecipeRow,
     handlers::{USER_KEY, refresh_and_build_agent},
     oauth::AuthenticatedUser,
-    views::{base_layout_with_user, random_recipe_button, recipe_row},
+    views::{base_layout_with_user, random_recipe_button, recipe_rows},
 };
 
 pub const LIST: &str = "eu.atchef.list";
@@ -156,7 +156,7 @@ pub async fn lists_of(pool: &SqlitePool, owner_did: &str, recipe_uri: &str) -> a
 /// Recipes in a list, once each. Deleted and unknown recipes are left out.
 async fn recipes_in(pool: &SqlitePool, list: &List) -> anyhow::Result<Vec<ListedRecipe>> {
     let recipes = sqlx::query_as(
-        "SELECT r.uri, r.rkey, r.author_handle, r.name, COALESCE(r.time, 0) AS time, COALESCE(r.content, '') AS content, r.language
+        "SELECT r.uri, r.rkey, r.author_handle, r.name, COALESCE(r.time, 0) AS time, COALESCE(r.prep_time, 0) AS prep_time, COALESCE(r.content, '') AS content, r.language
          FROM list_items i JOIN recipes r ON r.uri = i.recipe_uri
          WHERE i.list_uri = ? AND i.owner_did = ?
          GROUP BY r.uri ORDER BY MIN(i.position), MIN(i.created_at)",
@@ -322,9 +322,7 @@ fn list_page(list: &List, recipes: &[ListedRecipe], is_owner: bool) -> Markup {
             }
             @if is_owner { p { a href="/" class="home-btn" { "Find recipes" } } }
         }
-        @for ListedRecipe { recipe, .. } in recipes {
-            (recipe_row(recipe))
-        }
+        (recipe_rows(recipes.iter().map(|listed| &listed.recipe)))
     }
 }
 
